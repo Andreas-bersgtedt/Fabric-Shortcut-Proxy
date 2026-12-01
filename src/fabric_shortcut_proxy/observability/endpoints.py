@@ -59,7 +59,7 @@ async def readyz() -> JSONResponse:
     caps = capabilities_for_db_url(config.DB_URL)
     capability = caps.to_dict()
     source = {"flavor": caps.flavor, "execution_mode": capability["execution_mode"]}
-    if caps.flavor == "databricks":
+    if caps.flavor in {"bigquery", "databricks"}:
         source.update(
             support_status=capability["support_status"],
             capability_gaps=capability["capability_gaps"],

@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Promoted BigQuery from beta to supported after the
+  [#194 live exit gate](SOURCE_CAPABILITIES.md#bigquery-live-exit-gate-194).
+  BigQuery still requires an explicit integer split key and fetches each full
+  split result before Parquet generation.
+
+### Fixed
+
+- Normalized BigQuery modulo results so negative integer keys are assigned to a
+  split instead of being omitted.
+- Filtered nested BigQuery field paths from top-level schema reflection and
+  quote explicit nested expressions as path segments.
+- Included BigQuery support status and capability gaps in `/readyz`.
+
+### Validation
+
+- Passed the isolated BigQuery live gate in `us-central1`: discovery, range and
+  modulo coverage, negative key, date bounds, refresh after mutations, signed
+  S3 list/HEAD/full/range reads, timeout and reconnect. The run executed 32
+  queries under a 100-query cap and a 10 MiB billed-bytes ceiling per query.
+
 ## [3.2.3] - 2026-12-01
 
 ### Added

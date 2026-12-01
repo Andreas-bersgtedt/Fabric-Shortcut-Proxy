@@ -100,9 +100,10 @@ never the source password or cloud credential. See [docs/SECURITY.md](docs/SECUR
 **Which sources are supported?**
 SQLite is for development. PostgreSQL, SQL Server, and Oracle are supported.
 Databricks SQL is supported for the tested Azure Databricks Pro SQL Warehouse
-scope. Amazon Redshift and Teradata are beta. Apache Impala is supported
-for CDP 7.1.7 / Impala 3.4. The synchronous dialects do not claim bounded-memory source
-streaming. See the per-capability evidence and fallbacks in
+scope. BigQuery is supported for read-only access with an explicit integer split
+key. Amazon Redshift and Teradata are beta. Apache Impala is supported for CDP
+7.1.7 / Impala 3.4. Synchronous dialects fetch each full split result and do
+not claim bounded-memory source streaming. See the per-capability evidence and fallbacks in
 [the source capability matrix](docs/SOURCE_CAPABILITIES.md).
 See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) and
 [docs/ORACLE_DATABRICKS_OPERATOR_RUNBOOK.md](docs/ORACLE_DATABRICKS_OPERATOR_RUNBOOK.md).
@@ -119,6 +120,7 @@ See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) and
 | Amazon Redshift | `sqlalchemy-redshift` + `redshift-connector` | Manager bootstrap or `pip install -e '.[redshift]'` | beta; sync fallback |
 | Teradata | `teradatasqlalchemy` | Manager bootstrap or `pip install -e '.[teradata]'` | beta; sync fallback |
 | Apache Impala | `impyla` | Manager bootstrap or `pip install -e '.[impala]'` | supported for CDP 7.1.7 / Impala 3.4; sync fallback |
+| Google BigQuery | `sqlalchemy-bigquery` + `google-cloud-bigquery` | Manager bootstrap or `pip install -e '.[bigquery]'` | supported; ADC/workload identity, explicit split key, sync fallback |
 
 > The SQL Server ODBC driver is an **OS** package, not a pip extra. On Linux/macOS the
 > encrypted credential store additionally needs `pip install -e '.[credentials]'` (Windows uses
@@ -136,6 +138,7 @@ library-only installations.
 - Amazon Redshift: `redshift+redshift_connector://user:pass@host:5439/db`
 - Teradata: `teradatasql://user:pass@host/?database=db&dbs_port=1025`
 - Apache Impala: `impala://host:21050/db`
+- Google BigQuery: `bigquery://gcp-project/dataset?location=US`
 - SQLite: `sqlite+aiosqlite:///./poc_source.db`
 
 Use a SQL Server certificate trusted by the proxy host that matches the URL hostname.

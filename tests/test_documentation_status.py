@@ -144,7 +144,7 @@ def test_current_status_docs_match_delivered_features_and_issue_links():
     assert "#90 work queue" in control
     assert "#96 generation-membership" in control
 
-    for flavor in ("oracle", "databricks", "redshift", "teradata", "impala"):
+    for flavor in ("oracle", "databricks", "redshift", "teradata", "impala", "bigquery"):
         row = next(
             line for line in faq.splitlines()
             if line.startswith(
@@ -154,6 +154,7 @@ def test_current_status_docs_match_delivered_features_and_issue_links():
                     "redshift": "| Amazon Redshift |",
                     "teradata": "| Teradata |",
                     "impala": "| Apache Impala |",
+                    "bigquery": "| Google BigQuery |",
                 }[flavor]
             )
         )

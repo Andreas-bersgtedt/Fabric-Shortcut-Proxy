@@ -48,6 +48,8 @@ _SOURCE_ENV = {
     # The official Impala quickstart accepts unauthenticated NOSASL connections.
     "impala": ("IMPALA", ("HOST", "DATABASE")),
 }
+_BIGQUERY_MAX_BYTES_BILLED = 10 * 1024 * 1024
+_BIGQUERY_MAX_QUERY_JOBS = 100
 
 
 def _connection(prefix: str, dialect: str) -> dict:
@@ -56,6 +58,11 @@ def _connection(prefix: str, dialect: str) -> dict:
         location = os.environ.get("BIGQUERY_LOCATION")
         if location:
             query["location"] = location
+        maximum_bytes_billed = os.environ.get("BIGQUERY_MAXIMUM_BYTES_BILLED")
+        if maximum_bytes_billed:
+            query["maximum_bytes_billed"] = maximum_bytes_billed
+            query["use_query_cache"] = "false"
+            query["labels"] = "fsp_issue:194"
         return {
             "dialect": dialect,
             "host": os.environ.get("BIGQUERY_PROJECT"),
@@ -104,10 +111,176 @@ def _row_value(row: dict, name: str):
 
 
 def _live_gate_enabled(prefix: str, required: tuple[str, ...]) -> bool:
-    return os.environ.get("FSP_RUN_SOURCE_CAPABILITY_GATES") == "1" and all(
+    enabled = os.environ.get("FSP_RUN_SOURCE_CAPABILITY_GATES") == "1" and all(
         os.environ.get(f"INTEGRATION_{prefix}_{name}")
         for name in ("TABLE", "VIEW", "INTEGER_KEY", "DATE_COLUMN")
     ) and all(os.environ.get(f"{prefix}_{name}") for name in required)
+    if not enabled:
+        return False
+    if prefix == "BIGQUERY":
+        try:
+            maximum_bytes_billed = int(os.environ["BIGQUERY_MAXIMUM_BYTES_BILLED"])
+        except (KeyError, ValueError):
+            return False
+        return 0 < maximum_bytes_billed <= _BIGQUERY_MAX_BYTES_BILLED
+    return True
+
+
+@pytest.fixture(scope="module")
+def bigquery_exit_fixture():
+    if os.environ.get("FSP_RUN_BIGQUERY_EXIT_GATE") != "1":
+        pytest.skip("Set FSP_RUN_BIGQUERY_EXIT_GATE=1 to create an isolated BigQuery fixture.")
+    if not _live_gate_enabled("BIGQUERY", _SOURCE_ENV["bigquery"][1]):
+        pytest.fail(
+            "The BigQuery exit gate requires live-gate settings and "
+            f"BIGQUERY_MAXIMUM_BYTES_BILLED <= {_BIGQUERY_MAX_BYTES_BILLED}."
+        )
+
+    from datetime import datetime, timedelta, timezone
+    from google.cloud import bigquery
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    project = os.environ["BIGQUERY_PROJECT"]
+    location = os.environ.get("BIGQUERY_LOCATION", "US")
+    maximum_bytes_billed = int(os.environ["BIGQUERY_MAXIMUM_BYTES_BILLED"])
+    query_config = bigquery.QueryJobConfig(
+        maximum_bytes_billed=maximum_bytes_billed,
+        use_query_cache=False,
+        labels={"fsp_issue": "194"},
+    )
+    client = bigquery.Client(
+        project=project,
+        location=location,
+        default_query_job_config=query_config,
+    )
+    dataset_id = f"fsp194_{uuid4().hex[:10]}"
+    dataset_ref = f"{project}.{dataset_id}"
+    dataset = bigquery.Dataset(dataset_ref)
+    dataset.location = location
+    dataset.labels = {"purpose": "fsp194-exit-gate"}
+    table_id = f"{dataset_ref}.fixture_rows"
+    view_id = f"{dataset_ref}.fixture_view"
+    table = bigquery.Table(
+        table_id,
+        schema=[
+            bigquery.SchemaField("id", "INT64", mode="REQUIRED"),
+            bigquery.SchemaField("event_date", "DATE", mode="REQUIRED"),
+            bigquery.SchemaField("label", "STRING"),
+            bigquery.SchemaField("tags", "STRING", mode="REPEATED"),
+            bigquery.SchemaField(
+                "details",
+                "RECORD",
+                fields=[
+                    bigquery.SchemaField("category", "STRING"),
+                    bigquery.SchemaField("rank", "INT64"),
+                ],
+            ),
+        ],
+    )
+    table.expires = datetime.now(timezone.utc) + timedelta(days=1)
+    query_count = 0
+    original_query = bigquery.Client.query
+
+    def bounded_query(self, query, *args, **kwargs):
+        nonlocal query_count
+        if query_count >= _BIGQUERY_MAX_QUERY_JOBS:
+            raise RuntimeError(
+                f"BigQuery exit gate stopped at {_BIGQUERY_MAX_QUERY_JOBS} query jobs."
+            )
+        job_config = (
+            kwargs.get("job_config")
+            or (args[0] if args else None)
+            or self.default_query_job_config
+        )
+        billed_cap = getattr(job_config, "maximum_bytes_billed", None)
+        if billed_cap is None or billed_cap > _BIGQUERY_MAX_BYTES_BILLED:
+            raise RuntimeError("BigQuery exit gate requires a per-query billed-bytes cap.")
+        query_count += 1
+        return original_query(self, query, *args, **kwargs)
+
+    def bounded_engine_query(conn, cursor, statement, parameters, context, executemany):
+        nonlocal query_count
+        if "bigquery" not in conn.engine.url.drivername.lower():
+            return
+        if query_count >= _BIGQUERY_MAX_QUERY_JOBS:
+            raise RuntimeError(
+                f"BigQuery exit gate stopped at {_BIGQUERY_MAX_QUERY_JOBS} query jobs."
+            )
+        query_count += 1
+
+    bigquery.Client.query = bounded_query
+    event.listen(Engine, "before_cursor_execute", bounded_engine_query)
+    try:
+        client.create_dataset(dataset)
+        client.create_table(table)
+        table.expires = datetime.now(timezone.utc) + timedelta(days=1)
+        client.update_table(table, ["expires"])
+        load_job = client.load_table_from_json(
+            [
+                {
+                    "id": -5,
+                    "event_date": "2026-01-01",
+                    "label": None,
+                    "tags": ["north", "test"],
+                    "details": {"category": "fixture", "rank": 1},
+                },
+                {
+                    "id": 2,
+                    "event_date": "2026-01-02",
+                    "label": "M\u00fcnchen",
+                    "tags": ["south"],
+                    "details": {"category": "fixture", "rank": 2},
+                },
+                {
+                    "id": 9,
+                    "event_date": "2026-01-03",
+                    "label": "before",
+                    "tags": [],
+                    "details": {"category": "fixture", "rank": 3},
+                },
+                {
+                    "id": 24,
+                    "event_date": "2026-01-04",
+                    "label": "remove",
+                    "tags": ["east"],
+                    "details": {"category": "fixture", "rank": 4},
+                },
+            ],
+            table,
+            location=location,
+            job_config=bigquery.LoadJobConfig(
+                schema=table.schema,
+                write_disposition=bigquery.WriteDisposition.WRITE_EMPTY,
+            ),
+        )
+        load_job.result(timeout=60)
+        view_job = client.query(
+            f"CREATE VIEW `{view_id}` AS SELECT * FROM `{table_id}`"
+        )
+        view_job.result(timeout=60)
+
+        with pytest.MonkeyPatch.context() as env:
+            for name, value in {
+                "FSP_RUN_SOURCE_CAPABILITY_GATES": "1",
+                "BIGQUERY_DATASET": dataset_id,
+                "INTEGRATION_BIGQUERY_TABLE": f"{dataset_id}.fixture_rows",
+                "INTEGRATION_BIGQUERY_VIEW": f"{dataset_id}.fixture_view",
+                "INTEGRATION_BIGQUERY_INTEGER_KEY": "id",
+                "INTEGRATION_BIGQUERY_DATE_COLUMN": "event_date",
+            }.items():
+                env.setenv(name, value)
+            yield client, dataset_id, table_id
+    finally:
+        bigquery.Client.query = original_query
+        event.remove(Engine, "before_cursor_execute", bounded_engine_query)
+        print(
+            "GCP_BIGQUERY_EXIT_BUDGET "
+            f"query_jobs={query_count}/{_BIGQUERY_MAX_QUERY_JOBS} "
+            f"max_bytes_billed_per_query={maximum_bytes_billed} "
+            f"worst_case_usd={query_count * maximum_bytes_billed * 6.25 / 2**40:.8f}"
+        )
+        client.delete_dataset(dataset_ref, delete_contents=True, not_found_ok=True)
 
 
 @pytest.fixture(scope="module")
@@ -248,7 +421,7 @@ async def test_databricks_native_tokenization_readonly_live_gate(monkeypatch):
 
 
 @asynccontextmanager
-async def _databricks_gate_server():
+async def _local_gate_server():
     import httpx
     import uvicorn
     from main import app
@@ -334,7 +507,7 @@ async def test_databricks_refresh_timeout_and_serving_live_gate(databricks_exit_
         assert not await freshness.poll_once(table, config.BUCKET_NAME, config.WAREHOUSE_PREFIX)
         assert state_store.get_snapshot(name).snapshot_id == changed.snapshot_id
 
-        async with _databricks_gate_server() as client:
+        async with _local_gate_server() as client:
             async def signed(method: str, path: str, headers=None):
                 request = client.build_request(method, path, headers=headers)
                 aws = AWSRequest(method=method, url=str(request.url), headers=dict(request.headers))
@@ -398,10 +571,135 @@ async def test_databricks_refresh_timeout_and_serving_live_gate(databricks_exit_
 
 
 @pytest.mark.asyncio
+async def test_bigquery_refresh_timeout_and_serving_live_gate(
+    bigquery_exit_fixture, monkeypatch,
+):
+    from botocore.auth import S3SigV4Auth
+    from botocore.awsrequest import AWSRequest
+    from botocore.credentials import Credentials
+
+    _, dataset_id, qualified_table = bigquery_exit_fixture
+    connection = _connection("BIGQUERY", "bigquery")
+    url = build_url(**connection)
+    db_url = url.render_as_string(hide_password=False)
+    monkeypatch.setattr(config, "DB_URL", db_url)
+    monkeypatch.setattr(config, "REFRESH_STRATEGY", "content_hash")
+    monkeypatch.setattr(config, "GENERATION_SOURCE_CONSISTENCY", "best_effort")
+    monkeypatch.setattr(config, "BUCKET_NAME", "issue194-live-gate")
+    monkeypatch.setattr(config, "REQUIRE_SIGV4", True)
+    monkeypatch.setattr(config, "ACCESS_KEY_ID", "issue194-live-gate")
+    monkeypatch.setattr(config, "SECRET_ACCESS_KEY", uuid4().hex)
+    await executor.dispose_engines()
+
+    name = "issue194_bigquery"
+    try:
+        table = TableDef(
+            name=name,
+            source_table=f"{dataset_id}.fixture_rows",
+            key_column="id",
+            num_splits=2,
+            split_target_rows=0,
+            split_target_bytes=0,
+            split_strategy="modulo",
+            schema=await executor.derive_table_schema(f"{dataset_id}.fixture_rows"),
+        )
+        assert await freshness.poll_once(table, config.BUCKET_NAME, config.WAREHOUSE_PREFIX)
+        first = state_store.get_snapshot(name)
+        assert first.total_records == 4
+        assert not await freshness.poll_once(table, config.BUCKET_NAME, config.WAREHOUSE_PREFIX)
+        assert state_store.get_snapshot(name).snapshot_id == first.snapshot_id
+
+        with executor.get_sync_engine().connect() as writer:
+            writer.exec_driver_sql(
+                f"UPDATE `{qualified_table}` SET label = 'after' WHERE id = 9"
+            )
+            writer.exec_driver_sql(f"DELETE FROM `{qualified_table}` WHERE id = 24")
+            writer.exec_driver_sql(
+                f"INSERT INTO `{qualified_table}` "
+                "VALUES (31, DATE '2026-01-05', 'added', ['west'], "
+                "STRUCT('fixture' AS category, 5 AS rank))"
+            )
+        assert await freshness.poll_once(table, config.BUCKET_NAME, config.WAREHOUSE_PREFIX)
+        changed = state_store.get_snapshot(name)
+        assert changed.snapshot_id != first.snapshot_id
+        assert changed.total_records == 4
+        assert not await freshness.poll_once(table, config.BUCKET_NAME, config.WAREHOUSE_PREFIX)
+        assert state_store.get_snapshot(name).snapshot_id == changed.snapshot_id
+
+        async with _local_gate_server() as client:
+            async def signed(method: str, path: str, headers=None):
+                request = client.build_request(method, path, headers=headers)
+                aws = AWSRequest(method=method, url=str(request.url), headers=dict(request.headers))
+                S3SigV4Auth(
+                    Credentials(config.ACCESS_KEY_ID, config.SECRET_ACCESS_KEY), "s3", "us-east-1",
+                ).add_auth(aws)
+                request.headers.update(dict(aws.headers))
+                return await client.send(request)
+
+            ready = await client.get("/readyz")
+            assert ready.status_code == 200
+            source = ready.json()["source"]
+            capabilities = capabilities_for_db_url(db_url).to_dict()
+            assert source["flavor"] == "bigquery"
+            assert source["execution_mode"] == "sync-threadpool-fallback"
+            assert source["support_status"] == capabilities["support_status"]
+            assert source["capability_gaps"] == capabilities["capability_gaps"]
+            bucket = f"/{config.BUCKET_NAME}"
+            assert (await client.get(f"{bucket}?list-type=2")).status_code == 403
+            listing = await signed("GET", f"{bucket}?list-type=2")
+            assert listing.status_code == 200
+            rows = []
+            for split in changed.splits:
+                assert split.object_key in listing.text
+                path = f"{bucket}/{split.object_key}"
+                head = await signed("HEAD", path)
+                full = await signed("GET", path)
+                partial = await signed("GET", path, {"Range": "bytes=0-127"})
+                assert head.status_code == full.status_code == 200
+                assert partial.status_code == 206 and partial.content == full.content[:128]
+                assert head.headers["etag"] == full.headers["etag"]
+                assert int(head.headers["content-length"]) == len(full.content)
+                assert full.content == parquet_cache.peek_parquet(split.object_key)
+                rows.extend(pq.read_table(io.BytesIO(full.content)).to_pylist())
+            assert len(rows) == 4
+            assert {row["id"]: row["label"] for row in rows} == {
+                -5: None, 2: "M\u00fcnchen", 9: "after", 31: "added",
+            }
+
+        timeout_sql = f"SELECT COUNT(*) FROM `{qualified_table}`"
+        with monkeypatch.context() as deadline:
+            deadline.setattr(config, "QUERY_TIMEOUT_SECONDS", 0.000001)
+            started = time.monotonic()
+            with pytest.raises(executor.SourceUnavailable) as failure:
+                await executor.execute_split_query(timeout_sql, {}, 0, max_retries=0)
+            assert isinstance(failure.value.__cause__, TimeoutError)
+            elapsed = time.monotonic() - started
+            assert elapsed < 2
+        await asyncio.sleep(0.5)
+        assert await executor.execute_scalar("SELECT 1") == 1
+        await executor.dispose_engines()
+        assert await executor.execute_scalar("SELECT 1") == 1
+        print(
+            "GCP_BIGQUERY_EXIT_TIMEOUT "
+            f"proxy_deadline_us=1 observed_ms={elapsed * 1000:.0f}"
+        )
+    finally:
+        for snapshot in state_store.get_snapshot_history(name):
+            for split in snapshot.splits:
+                parquet_cache.evict_parquet(split.object_key)
+        state_store.unregister_snapshot(name)
+        freshness._probe_tokens.pop(name, None)
+        freshness._ttl_gen.pop(name, None)
+        await executor.dispose_engines()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("dialect", tuple(_SOURCE_ENV))
 async def test_source_capability_live_gate(dialect: str, monkeypatch, request):
     if dialect == "databricks" and os.environ.get("FSP_RUN_DATABRICKS_EXIT_GATE") == "1":
         request.getfixturevalue("databricks_exit_fixture")
+    if dialect == "bigquery" and os.environ.get("FSP_RUN_BIGQUERY_EXIT_GATE") == "1":
+        request.getfixturevalue("bigquery_exit_fixture")
     prefix, required = _SOURCE_ENV[dialect]
     if not _live_gate_enabled(prefix, required):
         pytest.skip(
@@ -605,7 +903,7 @@ async def test_source_capability_live_gate(dialect: str, monkeypatch, request):
 
 
 @pytest.mark.asyncio
-async def test_bigquery_live_edge_cases(monkeypatch):
+async def test_bigquery_live_edge_cases(monkeypatch, bigquery_exit_fixture):
     if not _live_gate_enabled(
         "BIGQUERY",
         ("PROJECT", "DATASET"),
@@ -621,62 +919,47 @@ async def test_bigquery_live_edge_cases(monkeypatch):
     monkeypatch.setattr(config, "DB_URL", db_url)
     await executor.dispose_engines()
 
-    table = os.environ["INTEGRATION_BIGQUERY_TABLE"]
+    _, _, table = bigquery_exit_fixture
+    table = table.removeprefix(f"{os.environ['BIGQUERY_PROJECT']}.")
     integer_key = os.environ["INTEGRATION_BIGQUERY_INTEGER_KEY"]
     dialect = get_dialect(db_url)
     empty_sql = (
         f"SELECT COUNT(*) FROM {dialect.quote_qualified(table)} "
-        f"WHERE {dialect.quote(integer_key)} < 0"
+        f"WHERE {dialect.quote(integer_key)} = 999999"
     )
     assert await executor.execute_scalar(empty_sql) == 0
 
     for sql in (
-        "DELETE FROM fsp180uat.fsp180_rows WHERE id = 1",
-        "DROP TABLE fsp180uat.fsp180_rows",
-        "CREATE TABLE fsp180uat.invalid(id INTEGER)",
+        f"DELETE FROM {dialect.quote_qualified(table)} WHERE id = 1",
+        f"DROP TABLE {dialect.quote_qualified(table)}",
+        f"CREATE TABLE {dialect.quote_qualified(table + '_invalid')}(id INTEGER)",
         "EXPORT DATA OPTIONS(uri='gs://invalid/*') AS SELECT 1",
-        "LOAD DATA OVERWRITE fsp180uat.invalid FROM FILES(...)",
+        f"LOAD DATA OVERWRITE {dialect.quote_qualified(table + '_invalid')} FROM FILES(...)",
     ):
         with pytest.raises(ValueError):
             executor._validate_read_only_sql(sql)
 
-    repeated_table = "fsp180uat.fsp180_repeated"
     async with SchemaReflector(url) as reflector:
-        columns = await reflector.columns(repeated_table)
+        columns = await reflector.columns(table)
     mapped = {column["name"]: column["type"] for column in columns}
     assert mapped["tags"] == "string"
     assert mapped["details"] == "string"
 
     repeated_sql = (
-        f"SELECT id, tags, details FROM {dialect.quote_qualified(repeated_table)} "
+        f"SELECT id, tags, details FROM {dialect.quote_qualified(table)} "
         "ORDER BY id"
     )
     rows = await executor.execute_split_query(repeated_sql, {}, 0)
-    assert len(rows) == 2
+    assert len(rows) == 4
     assert all(isinstance(row["tags"], str) for row in rows)
     assert all(isinstance(row["details"], str) for row in rows)
-
-    old_timeout = config.QUERY_TIMEOUT_SECONDS
-    config.QUERY_TIMEOUT_SECONDS = 0.000001
-    try:
-        try:
-            await executor.execute_scalar(
-                f"SELECT COUNT(*) FROM {dialect.quote_qualified(table)}"
-            )
-            timeout_outcome = "bounded_result"
-        except (asyncio.TimeoutError, TimeoutError, executor.SourceUnavailable):
-            timeout_outcome = "bounded_timeout"
-    finally:
-        config.QUERY_TIMEOUT_SECONDS = old_timeout
-        await executor.dispose_engines()
 
     print(
         "GCP_LIVE_BIGQUERY_EDGE_EVIDENCE "
         f"project={os.environ.get('BIGQUERY_PROJECT')} "
         f"dataset={os.environ.get('BIGQUERY_DATASET')} "
-        f"table={table} repeated_table={repeated_table} "
-        f"timeout_outcome={timeout_outcome} "
-        "scope=empty,timeout,read-only,repeated-nested"
+        f"table={table} "
+        "scope=empty,read-only,repeated-nested"
     )
 
 

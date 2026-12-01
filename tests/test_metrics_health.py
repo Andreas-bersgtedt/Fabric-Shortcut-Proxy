@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import pathlib
 import base64
+import json
 
 import pytest
 
@@ -99,6 +100,25 @@ async def test_readyz(client):
     assert body["status"] == "ready"
     assert body["checks"] == {"snapshot": True, "database": True}
     assert body["source"] == {"flavor": "sqlite", "execution_mode": "async-native"}
+
+
+async def test_readyz_includes_bigquery_capabilities(monkeypatch):
+    from fabric_shortcut_proxy.observability import endpoints
+    from fabric_shortcut_proxy.db.capabilities import capabilities_for_db_url
+
+    async def ping():
+        return True
+
+    monkeypatch.setattr(config, "DB_URL", "bigquery://gcp-project/dataset")
+    monkeypatch.setattr(endpoints, "get_all_snapshots", lambda: [object()])
+    monkeypatch.setattr(endpoints, "db_ping", ping)
+
+    response = await endpoints.readyz()
+    payload = json.loads(response.body)
+    capability = capabilities_for_db_url(config.DB_URL).to_dict()
+
+    assert payload["source"]["support_status"] == capability["support_status"]
+    assert payload["source"]["capability_gaps"] == capability["capability_gaps"]
 
 
 async def test_metrics_prometheus_format(client):

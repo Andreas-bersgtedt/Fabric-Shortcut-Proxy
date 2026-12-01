@@ -16,7 +16,7 @@ currently requires an integer split key and rejects temporal keys.
 | redshift | beta | yes | yes | no | yes | yes | yes | no | no | no | no | no | no |
 | teradata | beta | yes | yes | no | yes | yes | yes | no | no | no | no | no | no |
 | impala | supported | yes | no | yes | yes | yes | yes | no | no | no | no | no | no |
-| bigquery | beta | yes | no | yes | yes | yes | yes | no | no | no | no | no | no |
+| bigquery | supported | yes | no | yes | yes | yes | yes | no | no | no | no | no | no |
 
 ## Beta release gate
 
@@ -35,22 +35,39 @@ Redshift and Teradata are eligible for beta releases under these checks:
 checks source status and capability limits. The offline checks do not replace
 source-specific live evidence for promotion from `beta` to `supported`.
 
-## BigQuery beta gate
+## BigQuery live exit gate (#194)
 
-BigQuery is registered as beta with synchronous SQLAlchemy execution, explicit
-integer split-key selection, view listing, range/modulo planning, and no
-primary-key or row-estimate claim. It requires `sqlalchemy-bigquery`,
+BigQuery is supported for read-only source access after the live gate passed on
+2026-12-01. The gate used an isolated, temporary dataset in `us-central1` and
+removed it during teardown. It recorded 32 query executions against a hard
+limit of 100, with a 10 MiB billed-bytes ceiling per query. At $6.25 per TiB,
+the query ceiling was $0.00190735; this is a worst-case estimate, not a reported
+bill.
+
+The gate covers table/view discovery and schema reflection, integer and date
+bounds, range and modulo coverage including a negative key, exact counts, and
+pool reconnect. It also checks content-hash refresh after insert/update/delete,
+signed loopback S3 list/HEAD/full/range reads, unsigned denial, the proxy query
+deadline, a follow-up query, read-only SQL rejection, empty results, and JSON
+serialization of repeated and nested values.
+
+BigQuery uses synchronous SQLAlchemy execution and requires an explicit
+integer split key. It has no primary-key reflection, fast row estimate,
+freshness probe, statistics histogram, source snapshot provider, native
+tokenization, or bounded-memory source streaming. Repeated and top-level
+structured values are serialized as JSON text; nested child paths are not
+exposed as independent columns. Runtime queries fetch a complete split result,
+and the product does not yet expose a per-query billed-bytes setting. The 10 MiB
+ceiling above applied only to the exit gate; use project-level billing controls
+for production. BigQuery also requires `sqlalchemy-bigquery`,
 `google-cloud-bigquery`, Application Default Credentials or workload identity,
 and an explicit GCP project plus dataset.
 
-The live gate is opt-in in `tests/test_integration_source_capabilities.py`.
-Set `FSP_RUN_SOURCE_CAPABILITY_GATES=1`, `BIGQUERY_PROJECT`,
-`BIGQUERY_DATASET`, and `INTEGRATION_BIGQUERY_TABLE`,
-`INTEGRATION_BIGQUERY_VIEW`, `INTEGRATION_BIGQUERY_INTEGER_KEY`, and
-`INTEGRATION_BIGQUERY_DATE_COLUMN`. Optionally set `BIGQUERY_LOCATION`.
-The gate discovers tables and views, reflects types, performs range, modulo,
-date coverage, exact count, and pool reconnect checks. It does not test writes
-or DDL.
+To run the gate, set `FSP_RUN_SOURCE_CAPABILITY_GATES=1`,
+`FSP_RUN_BIGQUERY_EXIT_GATE=1`, `BIGQUERY_PROJECT`, `BIGQUERY_DATASET`,
+`BIGQUERY_MAXIMUM_BYTES_BILLED=10485760`, and the four
+`INTEGRATION_BIGQUERY_*` table/view/key/date variables. Optionally set
+`BIGQUERY_LOCATION`.
 
 ## Important limits and fallbacks
 

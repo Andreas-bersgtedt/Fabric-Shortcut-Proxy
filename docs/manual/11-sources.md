@@ -56,8 +56,12 @@ The connection scheme selects the dialect. Install its driver before starting
 (see [Chapter 4](04-installation.md)). The supported Databricks scope is Azure
 Databricks Pro SQL Warehouse. Supply its HTTP path and select an explicit
 integer split key. See the [Databricks live gate and limits](../SOURCE_CAPABILITIES.md#databricks-live-exit-gate-189).
-Oracle, Databricks, Redshift, Teradata, and Impala use the synchronous execution
-path; control source pressure with `SOURCE_MAX_CONCURRENCY`.
+BigQuery is supported for read-only access. Configure its GCP project and
+dataset, authenticate with ADC or workload identity, and select an explicit
+integer split key. BigQuery uses synchronous execution and fetches each complete
+split result. See the [BigQuery live gate and limits](../SOURCE_CAPABILITIES.md#bigquery-live-exit-gate-194).
+Oracle, Databricks, Redshift, Teradata, Impala, and BigQuery use the synchronous
+execution path; control source pressure with `SOURCE_MAX_CONCURRENCY`.
 
 ## 11.4 Validate a source
 

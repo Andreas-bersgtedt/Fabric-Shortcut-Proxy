@@ -51,7 +51,7 @@ The repository builds two distributions. Install the one that matches your deplo
 | **Enterprise (cluster)** | `fabric-shortcut-proxy-enterprise` | `python -m enterprise.manager` | `pip install -e . -e ./enterprise` |
 
 The enterprise wheel is pinned to the exact core version it was built against
-(`fabric-shortcut-proxy==3.2.3`). A Lite-only install runs the standalone proxy unchanged;
+(`fabric-shortcut-proxy==3.2.4`). A Lite-only install runs the standalone proxy unchanged;
 the cluster hooks in `main.py` import the enterprise package lazily and print a clear hint
 if it is not installed.
 
@@ -75,9 +75,10 @@ SQLite is bundled for the demo. Install the driver for your real source:
 | Amazon Redshift | `sqlalchemy-redshift`, `redshift-connector` | `pip install -e ".[redshift]"` |
 | Teradata | `teradatasqlalchemy` | `pip install -e ".[teradata]"` |
 | Apache Impala | `impyla` | `pip install -e ".[impala]"` |
+| Google BigQuery | `sqlalchemy-bigquery`, `google-cloud-bigquery` | `pip install -e ".[bigquery]"` |
 
 Optional dependency extras (declared in `pyproject.toml`): `postgres`, `oracle`, `redshift`,
-`teradata`, `impala`, `s3proxy`
+`teradata`, `impala`, `bigquery`, `s3proxy`
 (native S3/MinIO mounts), `azureblob` (Azure Blob/ADLS mounts), and `dev` (test dependencies).
 The encrypted store and backup/restore dependencies are included in the base installation.
 Combine extras, for example

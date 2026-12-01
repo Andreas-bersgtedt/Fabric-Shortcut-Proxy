@@ -112,14 +112,14 @@ def test_source_capability_matrix_exposes_evidence_and_gap_contract():
         ]["fallback"]
 
 
-def test_issue_94_beta_release_gate_is_conservative():
+def test_source_certification_does_not_change_capability_limits():
     matrix = capability_matrix()
     assert {
         flavor: matrix[flavor]["support_status"]
         for flavor in ("oracle", "databricks", "redshift", "teradata", "impala")
     } == {
         "oracle": "supported",
-        "databricks": "beta",
+        "databricks": "supported",
         "redshift": "beta",
         "teradata": "beta",
         "impala": "supported",

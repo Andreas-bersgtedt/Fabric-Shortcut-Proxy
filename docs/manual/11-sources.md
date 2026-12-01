@@ -53,9 +53,11 @@ will serve. Views require an explicit, stable `key_column`. For large tables,
 index the key column and the watermark column used by Open Mirroring.
 
 The connection scheme selects the dialect. Install its driver before starting
-(see [Chapter 4](04-installation.md)). Databricks also requires an HTTP path to
-a SQL warehouse. Oracle, Databricks, Redshift, Teradata, and Impala use the
-synchronous execution path; control source pressure with `SOURCE_MAX_CONCURRENCY`.
+(see [Chapter 4](04-installation.md)). The supported Databricks scope is Azure
+Databricks Pro SQL Warehouse. Supply its HTTP path and select an explicit
+integer split key. See the [Databricks live gate and limits](../SOURCE_CAPABILITIES.md#databricks-live-exit-gate-189).
+Oracle, Databricks, Redshift, Teradata, and Impala use the synchronous execution
+path; control source pressure with `SOURCE_MAX_CONCURRENCY`.
 
 ## 11.4 Validate a source
 

@@ -57,11 +57,18 @@ async def readyz() -> JSONResponse:
     checks["database"] = await db_ping()
 
     caps = capabilities_for_db_url(config.DB_URL)
+    capability = caps.to_dict()
+    source = {"flavor": caps.flavor, "execution_mode": capability["execution_mode"]}
+    if caps.flavor == "databricks":
+        source.update(
+            support_status=capability["support_status"],
+            capability_gaps=capability["capability_gaps"],
+        )
     ready = all(checks.values())
     content = {
         "status": "ready" if ready else "not_ready",
         "checks": checks,
-        "source": {"flavor": caps.flavor, "execution_mode": caps.to_dict()["execution_mode"]},
+        "source": source,
     }
     if config.GENERATION_SOURCE_CONSISTENCY == "snapshot":
         from fabric_shortcut_proxy.runtime.snapshot_planning import snapshot_status

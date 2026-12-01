@@ -64,7 +64,7 @@ See [DELTA_FORMAT.md](../DELTA_FORMAT.md) for the commit model and type mapping.
 | SQL Server | `aioodbc` + ODBC Driver 18 | bundled driver; install the OS ODBC driver |
 | PostgreSQL | `asyncpg` (`[postgres]` extra) | |
 | Oracle | `oracledb` (`[oracle]` extra) | |
-| Databricks SQL | `databricks-sqlalchemy` (bundled) | beta; requires an HTTP path to a SQL warehouse |
+| Databricks SQL | `databricks-sqlalchemy` (bundled) | supported for Azure Databricks Pro SQL Warehouse; requires its HTTP path |
 | Amazon Redshift | `sqlalchemy-redshift`, `redshift-connector` (`[redshift]` extra) | beta |
 | Teradata | `teradatasqlalchemy` (`[teradata]` extra) | beta |
 | Apache Impala | `impyla` (`[impala]` extra) | supported for CDP 7.1.7 / Impala 3.4; Arrow fallback is required for tokenization |

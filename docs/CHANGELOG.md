@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Graduated Databricks to supported for the tested Azure Databricks Pro SQL
+  Warehouse scope. Config Builder and readiness report its capability gaps
+  and fallback costs. The source still requires an explicit integer split key
+  and fetches each complete split result before yielding batches.
+
+### Fixed
+
+- Restricted SQLAlchemy to 2.0.x because 2.1's compiled result handler rejects
+  Databricks SQL connector rows during reflection and query execution.
+- Used positive modulo for Databricks splits so negative keys are included.
+- Fixed Databricks identifier quoting for the Config Builder's exact row-count
+  fallback.
+
+### Validation
+
+- Added the Databricks live exit gate for discovery, split planning, native
+  tokenization, refresh after source mutations, query deadline and reconnect,
+  and signed S3 reads over a TCP listener.
+
 ## [3.2.2] - 2026-11-21
 
 ### Added

@@ -70,7 +70,7 @@ Send `X-FSP-Configuration-Contract: 3.1.0` on **every** typed
 `POST /_config/api/save`. Without this header, the browser keeps its existing
 settings-array response and native mutation format. An unsupported header value
 returns 406 rather than falling back to native interpretation.
-The header identifies the typed contract and remains `3.1.0` in release 3.2.1.
+The header identifies the typed contract, not the package version.
 
 An opted-in current response is exactly a settings object:
 
@@ -233,7 +233,9 @@ sources only when tables use another database or dialect.
 Choose the dialect, host, database, and authentication method. For Databricks,
 enter the SQL warehouse HTTP path. Select **Test connection** before saving. A
 test checks the driver, network route, credentials, and source response; it does
-not publish a table.
+not publish a table. For Databricks, the connection warnings explain the
+capability limits, fallbacks, and costs. The default source also reports
+these gaps in `/readyz` when it is Databricks.
 
 Select **Save source** to store a credential in the encrypted credential store.
 The password is not returned to the browser after saving. Use **Save all database
@@ -258,8 +260,10 @@ split key, strategy, balance, split count, and target rows.
 
 ![Table and column policy editor](images/config-builder-column-policies.png)
 
-Choose a stable key. Use `range` for large integer keys, `date` for temporal
-keys, and `modulo` for predictable full scans. `auto` selects an eligible strategy.
+Choose a stable, non-null integer key. Use `range` for large integer keys
+and `modulo` for predictable full scans. `auto` selects an eligible strategy.
+The planner can generate date predicates, but normal table startup does not
+accept temporal split keys.
 Use `count` balance for skewed keys when the source supports the required planning
 query. A disabled table remains in configuration but is not resolved or published.
 

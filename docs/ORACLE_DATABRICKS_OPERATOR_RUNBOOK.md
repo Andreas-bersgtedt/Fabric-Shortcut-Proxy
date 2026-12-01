@@ -19,6 +19,7 @@ Current behavior is driven by the capability matrix in db/capabilities.py.
   - Reflection: tables/views + PK reflection supported
   - Split planning: modulo and range eligible (subject to key bounds)
 - Databricks SQL Warehouse:
+  - Support scope: Azure Databricks Pro SQL Warehouse
   - Execution mode: sync-threadpool fallback
   - Reflection: table/view listing supported
   - PK reflection: unavailable; select `key_column` explicitly
@@ -58,13 +59,13 @@ $env:ORACLE_PASSWORD = "<secret>"
 
 ### 3.3 Databricks prerequisites
 1. Reachable Databricks SQL endpoint
-2. PAT token with query/read privileges
+2. Databricks PAT or short-lived Azure Databricks Entra access token with query/read privileges
 3. Valid SQL Warehouse HTTP path
 
 Recommended environment variables:
 
 ```powershell
-$env:DATABRICKS_HOST = "dbc-<workspace>.cloud.databricks.com"
+$env:DATABRICKS_HOST = "adb-<workspace-id>.<suffix>.azuredatabricks.net"
 $env:DATABRICKS_PORT = "443"
 $env:DATABRICKS_TOKEN = "<dapi-token>"
 $env:DATABRICKS_HTTP_PATH = "/sql/1.0/warehouses/<warehouse-id>"
@@ -84,7 +85,7 @@ $env:DB_URL = "oracle+oracledb://proxy_reader:<password>@oracle-host.company.net
 ### 4.2 Databricks source DB_URL
 
 ```powershell
-$env:DB_URL = "databricks://token:<token>@dbc-<workspace>.cloud.databricks.com:443?http_path=%2Fsql%2F1.0%2Fwarehouses%2F<warehouse-id>"
+$env:DB_URL = "databricks://token:<token>@adb-<workspace-id>.<suffix>.azuredatabricks.net:443?http_path=%2Fsql%2F1.0%2Fwarehouses%2F<warehouse-id>"
 ```
 
 If `http_path` is missing, config-builder connection validation is expected to fail.
@@ -116,10 +117,10 @@ Behavior:
 - Oracle test validates reflection + SELECT 1 FROM dual query path.
 - Databricks test validates reflection + SELECT 1 query path.
 - The capability gate additionally requires a dedicated table/view fixture and
-  explicit `FSP_RUN_SOURCE_CAPABILITY_GATES=1`; it covers Oracle, Databricks,
-  Redshift, Teradata, and Impala. Only Oracle/Databricks have the extra native
-  tokenization null/Unicode gate. See [SOURCE_CAPABILITIES.md](SOURCE_CAPABILITIES.md)
-  for every variable and the exact read/query costs.
+  explicit `FSP_RUN_SOURCE_CAPABILITY_GATES=1`. For Databricks, the
+  [live exit gate](SOURCE_CAPABILITIES.md#databricks-live-exit-gate-189)
+  creates and cleans up its own fixture in a designated test catalog and
+  covers mutation refresh, timeout, and signed serving as well.
 
 Run:
 

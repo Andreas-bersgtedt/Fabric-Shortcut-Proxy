@@ -118,19 +118,18 @@ main.py                      Source-checkout launcher kept for existing commands
 Manager.ps1, Manager.sh      Local Manager and Agent bootstrap scripts
 ```
 
-  ## Oracle + Databricks Integration Coverage
+## Oracle and Databricks integration coverage
 
-  Real-environment integration smoke tests are available in
-  [tests/test_integration_oracle_databricks.py](tests/test_integration_oracle_databricks.py).
-  These tests are opt-in and skipped unless the required environment variables
-  are present.
+The [Oracle and Databricks smoke tests](tests/test_integration_oracle_databricks.py)
+are opt-in and require a live connection.
 
-  ```powershell
-  .\.venv\Scripts\python.exe -m pytest tests/test_integration_oracle_databricks.py -q
-  ```
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/test_integration_oracle_databricks.py -q
+```
 
-  For setup, day-2 operations, troubleshooting, and rollback, use
-  [ORACLE_DATABRICKS_OPERATOR_RUNBOOK.md](docs/ORACLE_DATABRICKS_OPERATOR_RUNBOOK.md).
+Databricks support is scoped to Azure Databricks Pro SQL Warehouse. See the
+[live exit gate and limits](docs/SOURCE_CAPABILITIES.md#databricks-live-exit-gate-189)
+and the [operator runbook](docs/ORACLE_DATABRICKS_OPERATOR_RUNBOOK.md).
 
 ## Quick start
 

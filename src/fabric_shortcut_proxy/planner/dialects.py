@@ -40,6 +40,9 @@ class Dialect:
     def cast_int(self, expr: str) -> str:
         return f"CAST({expr} AS {self.int_cast_type})"
 
+    def _split_modulo(self, key: str, divisor: str) -> str:
+        return f"({self.cast_int(key)} % {divisor})"
+
     def render_projection(self, column, param_prefix: str) -> tuple[str, str, dict]:
         """Render one source expression, its output reference, and bind values."""
         source = self.quote(column.source_name)
@@ -62,9 +65,8 @@ class Dialect:
         split_index_param: str,
         max_rows_param: str,
     ) -> str:
-        predicate = (
-            f"({self.cast_int(pk)} % :{num_splits_param}) = :{split_index_param}"
-        )
+        remainder = self._split_modulo(pk, f":{num_splits_param}")
+        predicate = f"{remainder} = :{split_index_param}"
         return (
             f"SELECT {projected} "
             f"FROM {source} "
@@ -513,6 +515,9 @@ class DatabricksDialect(Dialect):
     int_cast_type = "BIGINT"
     quote_open = "`"
     quote_close = "`"
+
+    def _split_modulo(self, key: str, divisor: str) -> str:
+        return f"pmod({self.cast_int(key)}, {divisor})"
 
     def render_projection(self, column, param_prefix: str) -> tuple[str, str, dict]:
         if not column.transform:

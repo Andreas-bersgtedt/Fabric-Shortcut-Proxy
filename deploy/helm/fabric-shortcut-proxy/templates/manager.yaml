@@ -276,8 +276,6 @@ spec:
               value: {{ .Values.manager.modulePackagesDir | quote }}
             - name: PYTHONPATH
               value: {{ .Values.manager.modulePackagesDir | quote }}
-            - name: TMPDIR
-              value: /tmp
             - name: PIP_CACHE_DIR
               value: /tmp/pip-cache
             - name: AGENT_HOST_ALLOWLIST

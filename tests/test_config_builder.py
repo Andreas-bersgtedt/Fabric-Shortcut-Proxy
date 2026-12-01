@@ -711,6 +711,44 @@ async def test_connect_databricks_requires_http_path(app):
     assert "http_path" in r.json()["error"]
 
 
+async def test_connect_databricks_shows_split_and_memory_tradeoffs(app, monkeypatch):
+    class FixtureReflector:
+        def __init__(self, _url):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+        async def list_tables(self):
+            return [{"schema": "fixture", "name": "events", "kind": "table"}]
+
+        async def server_version(self):
+            return None
+
+    monkeypatch.setattr("fabric_shortcut_proxy.configbuilder.router.SchemaReflector", FixtureReflector)
+    async with _client(app) as client:
+        response = await client.post("/_config/api/connect", json={
+            "dialect": "databricks",
+            "host": "dbc.example.test",
+            "token": "test-token",
+            "http_path": "/sql/1.0/warehouses/test",
+        })
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["capabilities"]["requires_explicit_split_key"] is True
+    assert result["capabilities"]["supports_primary_key_reflection"] is False
+    warnings = " ".join(result["warnings"])
+    assert "complete result" in warnings
+    assert "split_target_rows" in warnings
+    assert "memory remains proportional" in warnings
+    assert "unique and non-null" in warnings
+    assert "rereading and hashing the full source" in warnings
+
+
 async def test_inspect_reflects_and_detects_key(app, db_path):
     async with _client(app) as c:
         r = await c.post("/_config/api/inspect", json={

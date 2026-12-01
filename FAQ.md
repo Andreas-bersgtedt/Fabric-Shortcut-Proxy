@@ -99,8 +99,9 @@ never the source password or cloud credential. See [docs/SECURITY.md](docs/SECUR
 
 **Which sources are supported?**
 SQLite is for development. PostgreSQL, SQL Server, and Oracle are supported.
-Databricks SQL, Amazon Redshift, and Teradata are beta. Apache Impala is
-supported for CDP 7.1.7 / Impala 3.4. The synchronous dialects do not claim bounded-memory source
+Databricks SQL is supported for the tested Azure Databricks Pro SQL Warehouse
+scope. Amazon Redshift and Teradata are beta. Apache Impala is supported
+for CDP 7.1.7 / Impala 3.4. The synchronous dialects do not claim bounded-memory source
 streaming. See the per-capability evidence and fallbacks in
 [the source capability matrix](docs/SOURCE_CAPABILITIES.md).
 See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) and
@@ -114,7 +115,7 @@ See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) and
 | SQL Server | `aioodbc` (in core) **+ OS ODBC Driver 18** | driver from Microsoft (no Python extra) | Windows Integrated auth supported |
 | PostgreSQL | `asyncpg` | Manager bootstrap or `pip install -e '.[postgres]'` | async‑native |
 | Oracle | `oracledb` | Manager bootstrap or `pip install -e '.[oracle]'` | supported; sync fallback |
-| Databricks SQL | `databricks-sqlalchemy` (in core) | in core | beta; requires `http_path` |
+| Databricks SQL | `databricks-sqlalchemy` (in core) | in core | supported for Azure Databricks Pro SQL Warehouse; requires `http_path` |
 | Amazon Redshift | `sqlalchemy-redshift` + `redshift-connector` | Manager bootstrap or `pip install -e '.[redshift]'` | beta; sync fallback |
 | Teradata | `teradatasqlalchemy` | Manager bootstrap or `pip install -e '.[teradata]'` | beta; sync fallback |
 | Apache Impala | `impyla` | Manager bootstrap or `pip install -e '.[impala]'` | supported for CDP 7.1.7 / Impala 3.4; sync fallback |
@@ -550,7 +551,7 @@ Accepted scale-out work is tracked in:
 - [#93](https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/issues/93):
   remote Iceberg readers, delivered;
 - [#94](https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/issues/94):
-  source capability parity, with Databricks, Redshift, and Teradata at beta;
+  source capability parity, with Redshift and Teradata at beta;
 - [#95](https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/issues/95):
   durable fenced Manager HA, delivered;
 - [#96](https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/issues/96):
@@ -562,7 +563,7 @@ Accepted scale-out work is tracked in:
 |---|---|---|
 | Product gap | `modulo` splits full-scan the table | use `range`, `date`, or `auto` on an integer or date key for index pruning |
 | Product gap | Freshness is poll-bounded rather than CDC | size the poll interval for source load and expected Fabric sync lag |
-| Capability gate | Oracle and scoped Impala 3.4 are supported; Databricks, Redshift, and Teradata are beta | review [the source capability matrix](docs/SOURCE_CAPABILITIES.md) and its explicit fallbacks |
+| Capability gate | Oracle, scoped Databricks SQL and scoped Impala 3.4 are supported; Redshift and Teradata are beta | review [the source capability matrix](docs/SOURCE_CAPABILITIES.md) and its explicit fallbacks |
 | Deliberate behavior | Storage mounts and the proxy data plane are read-only | use the source system or Open Mirroring write path for mutations |
 | Deployment constraint | Single Manager is the default | enable fenced active/passive HA with `MANAGER_HA=1`; Raft consensus is not implemented |
 | Deployment constraint | Internal cluster hops use HTTP | terminate TLS at the supplied nginx profile or another trusted ingress |

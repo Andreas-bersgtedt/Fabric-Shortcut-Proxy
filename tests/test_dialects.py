@@ -268,7 +268,7 @@ def test_split_query_databricks(monkeypatch):
     monkeypatch.setattr(config, "DB_URL", "databricks://token:pat@dbc.cloud")
     sql, _ = build_split_query(_split())
     assert "SELECT `id`, `name`" in sql
-    assert "CAST(`id` AS BIGINT)" in sql
+    assert "WHERE pmod(CAST(`id` AS BIGINT), :num_splits) = :split_index" in sql
     assert "LIMIT :max_rows" in sql
 
 

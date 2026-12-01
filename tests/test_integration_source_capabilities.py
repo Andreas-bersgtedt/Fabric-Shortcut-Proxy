@@ -8,9 +8,14 @@ the query costs. No source service is contacted when the opt-in flag is absent.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import importlib.metadata
 import os
+import socket
+import time
+from contextlib import ExitStack, asynccontextmanager
+from uuid import uuid4
 
 import pytest
 import pyarrow.parquet as pq
@@ -105,6 +110,60 @@ def _live_gate_enabled(prefix: str, required: tuple[str, ...]) -> bool:
     ) and all(os.environ.get(f"{prefix}_{name}") for name in required)
 
 
+@pytest.fixture(scope="module")
+def databricks_exit_fixture():
+    if os.environ.get("FSP_RUN_DATABRICKS_EXIT_GATE") != "1":
+        pytest.skip("Set FSP_RUN_DATABRICKS_EXIT_GATE=1 to create an isolated fixture.")
+
+    required = (*_SOURCE_ENV["databricks"][1], "CATALOG")
+    missing = [f"DATABRICKS_{name}" for name in required if not os.environ.get(f"DATABRICKS_{name}")]
+    if os.environ.get("FSP_RUN_SOURCE_CAPABILITY_GATES") != "1" or missing:
+        pytest.fail(
+            "The Databricks exit gate requires FSP_RUN_SOURCE_CAPABILITY_GATES=1 "
+            f"and the connection settings. Missing: {', '.join(missing) or 'none'}."
+        )
+
+    from sqlalchemy import create_engine
+
+    schema = f"fsp189_{uuid4().hex[:12]}"
+    catalog = os.environ["DATABRICKS_CATALOG"]
+    connection = _connection("DATABRICKS", "databricks")
+    connection["query"].pop("schema", None)
+    url = build_url(**connection)
+    adapter = get_dialect(url.render_as_string())
+    namespace = f"{adapter.quote(catalog)}.{adapter.quote(schema)}"
+    table = f"{namespace}.fixture_rows"
+    view = f"{namespace}.fixture_view"
+    engine = create_engine(url, hide_parameters=True, pool_pre_ping=True)
+    with ExitStack() as cleanup:
+        cleanup.callback(engine.dispose)
+        writer = cleanup.enter_context(engine.connect())
+        writer.exec_driver_sql(f"CREATE SCHEMA {namespace}")
+        cleanup.callback(writer.exec_driver_sql, f"DROP SCHEMA {namespace} RESTRICT")
+        writer.exec_driver_sql(
+            f"CREATE TABLE {table} (id BIGINT NOT NULL, event_date DATE NOT NULL, "
+            "label STRING) USING DELTA"
+        )
+        cleanup.callback(writer.exec_driver_sql, f"DROP TABLE {table}")
+        writer.exec_driver_sql(
+            f"INSERT INTO {table} VALUES "
+            "(-5, DATE '2026-01-01', NULL), (2, DATE '2026-01-02', 'M\u00fcnchen'), "
+            "(9, DATE '2026-01-03', 'before'), (24, DATE '2026-01-04', 'remove')"
+        )
+        writer.exec_driver_sql(f"CREATE VIEW {view} AS SELECT * FROM {table}")
+        cleanup.callback(writer.exec_driver_sql, f"DROP VIEW {view}")
+        with pytest.MonkeyPatch.context() as env:
+            for name, value in {
+                "DATABRICKS_SCHEMA": schema,
+                "INTEGRATION_DATABRICKS_TABLE": f"{schema}.fixture_rows",
+                "INTEGRATION_DATABRICKS_VIEW": f"{schema}.fixture_view",
+                "INTEGRATION_DATABRICKS_INTEGER_KEY": "id",
+                "INTEGRATION_DATABRICKS_DATE_COLUMN": "event_date",
+            }.items():
+                env.setenv(name, value)
+            yield engine, table
+
+
 def test_impala_live_gate_supports_unauthenticated_local_quickstart(monkeypatch):
     monkeypatch.setenv("FSP_RUN_SOURCE_CAPABILITY_GATES", "1")
     monkeypatch.setenv("IMPALA_HOST", "127.0.0.1")
@@ -126,8 +185,223 @@ def test_impala_live_gate_supports_unauthenticated_local_quickstart(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_databricks_native_tokenization_readonly_live_gate(monkeypatch):
+    if (
+        os.environ.get("FSP_RUN_SOURCE_CAPABILITY_GATES") != "1"
+        or not all(
+            os.environ.get(f"DATABRICKS_{name}")
+            for name in _SOURCE_ENV["databricks"][1]
+        )
+    ):
+        pytest.skip("Set the Databricks connection and FSP_RUN_SOURCE_CAPABILITY_GATES=1.")
+
+    url = build_url(**_connection("DATABRICKS", "databricks"))
+    db_url = url.render_as_string(hide_password=False)
+    monkeypatch.setattr(config, "DB_URL", db_url)
+    monkeypatch.setenv("FSP_TOKENIZATION_KEY_ISSUE189", "issue189-test-key")
+    await executor.dispose_engines()
+    dialect = get_dialect(db_url)
+    unicode_value = "M\u00fcnchen"
+
+    async def read_tokens(kind: str) -> dict[int, str | None]:
+        column = ColumnDef(
+            field_id=1,
+            name="token_value",
+            iceberg_type="string",
+            source="input_value",
+            transform=ColumnTransform(
+                kind=kind,
+                key_ref="issue189" if kind == "deterministic_hash" else None,
+                domain="issue189",
+            ),
+        )
+        projection, _, params = dialect.render_projection(column, "issue189")
+        sql = (
+            f"SELECT id, {projection} FROM "
+            "(SELECT 1 AS id, CAST(NULL AS STRING) AS input_value "
+            "UNION ALL SELECT 2 AS id, :unicode_value AS input_value) fixture "
+            "ORDER BY id"
+        )
+        rows = await executor.execute_split_query(
+            sql, {**params, "unicode_value": unicode_value}, 0
+        )
+        assert len(rows) == 2
+        return {int(_row_value(row, "id")): _row_value(row, "token_value") for row in rows}
+
+    try:
+        deterministic = await read_tokens("deterministic_hash")
+        assert deterministic[1] is None
+        expected = hashlib.sha256(
+            f"issue189-test-key|issue189|{unicode_value}".encode("utf-8")
+        ).hexdigest().upper()
+        assert deterministic[2] == expected
+        assert await read_tokens("deterministic_hash") == deterministic
+
+        random_values = await read_tokens("random_token")
+        random_again = await read_tokens("random_token")
+        assert random_values[1] is None and random_again[1] is None
+        assert random_values[2] and random_again[2]
+        assert random_values[2] != unicode_value
+        assert random_values[2] != random_again[2]
+    finally:
+        await executor.dispose_engines()
+
+
+@asynccontextmanager
+async def _databricks_gate_server():
+    import httpx
+    import uvicorn
+    from main import app
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(
+            app, lifespan="off", log_level="warning", access_log=False,
+        ))
+        task = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(10):
+                while not server.started:
+                    if task.done():
+                        await task
+                        pytest.fail("The Databricks gate HTTP listener exited before startup.")
+                    await asyncio.sleep(0.01)
+            async with httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{listener.getsockname()[1]}",
+                trust_env=False,
+            ) as client:
+                yield client
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(task, timeout=10)
+
+
+@pytest.mark.asyncio
+async def test_databricks_refresh_timeout_and_serving_live_gate(databricks_exit_fixture, monkeypatch):
+    from botocore.auth import S3SigV4Auth
+    from botocore.awsrequest import AWSRequest
+    from botocore.credentials import Credentials
+
+    engine, qualified_table = databricks_exit_fixture
+    url = build_url(**_connection("DATABRICKS", "databricks"))
+    db_url = url.render_as_string(hide_password=False)
+    monkeypatch.setattr(config, "DB_URL", db_url)
+    monkeypatch.setattr(config, "REFRESH_STRATEGY", "content_hash")
+    monkeypatch.setattr(config, "GENERATION_SOURCE_CONSISTENCY", "best_effort")
+    monkeypatch.setattr(config, "BUCKET_NAME", "issue189-live-gate")
+    monkeypatch.setattr(config, "REQUIRE_SIGV4", True)
+    monkeypatch.setattr(config, "ACCESS_KEY_ID", "issue189-live-gate")
+    monkeypatch.setattr(config, "SECRET_ACCESS_KEY", uuid4().hex)
+    source_table = os.environ["INTEGRATION_DATABRICKS_TABLE"]
+    name = "issue189_databricks"
+    await executor.dispose_engines()
+
+    try:
+        table = TableDef(
+            name=name,
+            source_table=source_table,
+            key_column="id",
+            num_splits=2,
+            split_target_rows=0,
+            split_target_bytes=0,
+            split_strategy="modulo",
+            schema=await executor.derive_table_schema(source_table),
+        )
+        warehouse_version = await executor.execute_scalar("SELECT current_version().dbsql_version")
+        assert warehouse_version
+        versions = " ".join(
+            f"{package}={importlib.metadata.version(package)}"
+            for package in ("SQLAlchemy", "databricks-sqlalchemy", "databricks-sql-connector")
+        )
+        print(f"DATABRICKS_EXIT_VERSION warehouse={warehouse_version} {versions}")
+
+        assert await freshness.poll_once(table, config.BUCKET_NAME, config.WAREHOUSE_PREFIX)
+        first = state_store.get_snapshot(name)
+        assert first.total_records == 4
+        assert not await freshness.poll_once(table, config.BUCKET_NAME, config.WAREHOUSE_PREFIX)
+        assert state_store.get_snapshot(name).snapshot_id == first.snapshot_id
+
+        with engine.connect() as writer:
+            writer.exec_driver_sql(f"UPDATE {qualified_table} SET label = 'after' WHERE id = 9")
+            writer.exec_driver_sql(f"DELETE FROM {qualified_table} WHERE id = 24")
+            writer.exec_driver_sql(
+                f"INSERT INTO {qualified_table} VALUES (31, DATE '2026-01-05', 'added')"
+            )
+        assert await freshness.poll_once(table, config.BUCKET_NAME, config.WAREHOUSE_PREFIX)
+        changed = state_store.get_snapshot(name)
+        assert changed.snapshot_id != first.snapshot_id
+        assert changed.total_records == 4
+        assert not await freshness.poll_once(table, config.BUCKET_NAME, config.WAREHOUSE_PREFIX)
+        assert state_store.get_snapshot(name).snapshot_id == changed.snapshot_id
+
+        async with _databricks_gate_server() as client:
+            async def signed(method: str, path: str, headers=None):
+                request = client.build_request(method, path, headers=headers)
+                aws = AWSRequest(method=method, url=str(request.url), headers=dict(request.headers))
+                S3SigV4Auth(
+                    Credentials(config.ACCESS_KEY_ID, config.SECRET_ACCESS_KEY), "s3", "us-east-1",
+                ).add_auth(aws)
+                request.headers.update(dict(aws.headers))
+                return await client.send(request)
+
+            ready = await client.get("/readyz")
+            assert ready.status_code == 200
+            source = ready.json()["source"]
+            capabilities = capabilities_for_db_url(db_url).to_dict()
+            assert source["flavor"] == "databricks"
+            assert source["execution_mode"] == "sync-threadpool-fallback"
+            assert source["support_status"] == capabilities["support_status"]
+            assert source["capability_gaps"] == capabilities["capability_gaps"]
+            bucket = f"/{config.BUCKET_NAME}"
+            assert (await client.get(f"{bucket}?list-type=2")).status_code == 403
+            listing = await signed("GET", f"{bucket}?list-type=2")
+            assert listing.status_code == 200
+            rows = []
+            for split in changed.splits:
+                assert split.object_key in listing.text
+                path = f"{bucket}/{split.object_key}"
+                head = await signed("HEAD", path)
+                full = await signed("GET", path)
+                partial = await signed("GET", path, {"Range": "bytes=0-127"})
+                assert head.status_code == full.status_code == 200
+                assert partial.status_code == 206 and partial.content == full.content[:128]
+                assert head.headers["etag"] == full.headers["etag"]
+                assert int(head.headers["content-length"]) == len(full.content)
+                assert full.content == parquet_cache.peek_parquet(split.object_key)
+                rows.extend(pq.read_table(io.BytesIO(full.content)).to_pylist())
+            assert len(rows) == 4
+            assert {row["id"]: row["label"] for row in rows} == {
+                -5: None, 2: "M\u00fcnchen", 9: "after", 31: "added",
+            }
+
+        timeout_sql = "SELECT SUM(id) FROM range(100000)"
+        with monkeypatch.context() as deadline:
+            deadline.setattr(config, "QUERY_TIMEOUT_SECONDS", 0.05)
+            started = time.monotonic()
+            with pytest.raises(executor.SourceUnavailable) as failure:
+                await executor.execute_split_query(timeout_sql, {}, 0, max_retries=0)
+            assert isinstance(failure.value.__cause__, TimeoutError)
+            elapsed = time.monotonic() - started
+            assert elapsed < 2
+        assert await executor.execute_scalar(timeout_sql) == 4_999_950_000
+        print(f"DATABRICKS_EXIT_TIMEOUT proxy_deadline_ms=50 observed_ms={elapsed * 1000:.0f}")
+        await executor.dispose_engines()
+        assert await executor.execute_scalar("SELECT 1") == 1
+    finally:
+        for snapshot in state_store.get_snapshot_history(name):
+            for split in snapshot.splits:
+                parquet_cache.evict_parquet(split.object_key)
+        state_store.unregister_snapshot(name)
+        freshness._probe_tokens.pop(name, None)
+        freshness._ttl_gen.pop(name, None)
+        await executor.dispose_engines()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("dialect", tuple(_SOURCE_ENV))
-async def test_source_capability_live_gate(dialect: str, monkeypatch):
+async def test_source_capability_live_gate(dialect: str, monkeypatch, request):
+    if dialect == "databricks" and os.environ.get("FSP_RUN_DATABRICKS_EXIT_GATE") == "1":
+        request.getfixturevalue("databricks_exit_fixture")
     prefix, required = _SOURCE_ENV[dialect]
     if not _live_gate_enabled(prefix, required):
         pytest.skip(
@@ -154,13 +428,20 @@ async def test_source_capability_live_gate(dialect: str, monkeypatch):
     async with SchemaReflector(url) as reflector:
         objects = await reflector.list_tables()
         listed = {
-            (str(item.get("schema") or "").casefold(), str(item["name"]).casefold())
+            (str(item.get("schema") or "").casefold(), str(item["name"]).casefold()): item["kind"]
             for item in objects
         }
         table_schema, _, table_name = table.rpartition(".")
         view_schema, _, view_name = view.rpartition(".")
-        assert (table_schema.casefold(), table_name.casefold()) in listed
-        assert (view_schema.casefold(), view_name.casefold()) in listed
+        table_ref = (table_schema.casefold(), table_name.casefold())
+        view_ref = (view_schema.casefold(), view_name.casefold())
+        assert table_ref in listed
+        assert view_ref in listed
+        if dialect == "databricks":
+            assert listed[table_ref] == "table"
+            assert listed[view_ref] == "view"
+            view_columns = await reflector.columns(view)
+            assert integer_key.casefold() in {column["name"].casefold() for column in view_columns}
         columns = await reflector.columns(table)
         reflected_names = {column["name"].casefold() for column in columns}
         assert integer_key.casefold() in reflected_names
@@ -193,9 +474,15 @@ async def test_source_capability_live_gate(dialect: str, monkeypatch):
     assert integer_bounds is not None and integer_bounds[0] <= integer_bounds[1]
     assert date_bounds is not None and date_bounds[0] <= date_bounds[1]
     assert quantiles is not None
+    if dialect == "databricks":
+        mins, high = quantiles
+        assert mins and mins[0] == integer_bounds[0]
+        assert high == integer_bounds[1]
     assert mins_from_equidepth([1, 5, 9], 2) == [1, 5]
     exact_rows = await session.fetch_table_row_count(table)
     assert exact_rows is not None and exact_rows >= 1
+    if dialect == "databricks":
+        assert estimate == exact_rows
 
     # Exercise actual range queries and verify complete, non-overlapping key coverage.
     schema = [

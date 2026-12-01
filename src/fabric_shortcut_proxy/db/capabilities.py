@@ -100,12 +100,21 @@ def _capability_gaps(caps: FlavorCapabilities) -> dict[str, dict[str, str]]:
             "fallback": "Use smaller splits or row caps; batch-shaped output remains available but is not server-side streaming.",
             "cost": "Proxy memory remains proportional to the full split result.",
         }
+        if caps.flavor == "databricks":
+            gaps["streaming_query"]["fallback"] = (
+                "Choose a smaller split_target_rows and keep QUERY_MAX_ROWS and any "
+                "per-table row/byte targets within the memory budget."
+            )
     if not caps.supports_primary_key_reflection:
         gaps["primary_key_reflection"] = {
             "reason": "The dialect does not reliably expose primary-key metadata through the configured inspector.",
             "fallback": "Select an explicit key_column from the reflected source columns.",
             "cost": "Table setup requires operator input; the selected key must be suitable for the configured split strategy.",
         }
+        if caps.flavor == "databricks":
+            gaps["primary_key_reflection"]["cost"] = (
+                "Table setup requires operator input; verify the integer key is unique and non-null."
+            )
     if not caps.supports_fast_row_estimate:
         gaps["fast_row_estimate"] = {
             "reason": "No verified low-cost catalog row estimate is implemented for this dialect.",
@@ -205,7 +214,7 @@ _CAPABILITIES: dict[str, FlavorCapabilities] = {
         supports_range_key_bounds=True,
         supports_modulo_split=True,
         supports_fast_row_estimate=False,
-        support_status="beta",
+        support_status="supported",
         requires_explicit_split_key=True,
         supports_deterministic_tokenization=True,
         supports_random_tokenization=True,
@@ -347,7 +356,12 @@ def flavor_warnings(dialect: str | None) -> list[str]:
             "This flavor uses sync-threadpool query fallback; enable higher SOURCE_MAX_CONCURRENCY"
             " cautiously and validate throughput before production rollout."
         )
-    if not caps.supports_primary_key_reflection:
+    if caps.flavor == "databricks":
+        out.extend(
+            f"{gap['reason']} {gap['fallback']} {gap['cost']}"
+            for gap in _capability_gaps(caps).values()
+        )
+    elif not caps.supports_primary_key_reflection:
         out.append(
             "Primary-key reflection is unavailable; select an explicit key_column"
             " from the reflected source columns before planning splits."

@@ -47,9 +47,9 @@ At startup the proxy:
 See the [SQL source capability matrix](SOURCE_CAPABILITIES.md) for per-dialect
 status, missing-feature reasons/fallbacks/costs, the lack of bounded-memory
 streaming for synchronous sources, and opt-in live integration gates.
-Databricks, Redshift and Teradata are beta; Impala is supported for the tested
-CDP 7.1.7 / Impala 3.4 runtime. Running a
-gate does not promote a source to supported status.
+Databricks is supported for the tested Azure Databricks Pro SQL Warehouse
+scope, and Impala is supported for CDP 7.1.7 / Impala 3.4. Redshift and Teradata
+remain beta.
 
 ### 1.1 Using split config files (recommended for multi-table)
 

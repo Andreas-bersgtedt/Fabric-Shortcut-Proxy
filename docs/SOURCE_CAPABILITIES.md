@@ -12,7 +12,7 @@ currently requires an integer split key and rejects temporal keys.
 | Source | Status | Views | PK reflection | Explicit key required | Range/date bounds | Modulo | NTILE | Stats histogram | Fast row estimate | Freshness probe | Native deterministic | Native random | Bounded-memory streaming |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | oracle | supported | yes | yes | no | yes | yes | yes | no | yes | no | yes | yes | no |
-| databricks | beta | yes | no | yes | yes | yes | yes | no | no | no | yes | yes | no |
+| databricks | supported | yes | no | yes | yes | yes | yes | no | no | no | yes | yes | no |
 | redshift | beta | yes | yes | no | yes | yes | yes | no | no | no | no | no | no |
 | teradata | beta | yes | yes | no | yes | yes | yes | no | no | no | no | no | no |
 | impala | supported | yes | no | yes | yes | yes | yes | no | no | no | no | no | no |
@@ -20,23 +20,20 @@ currently requires an integer split key and rejects temporal keys.
 
 ## Beta release gate
 
-Databricks, Redshift and Teradata are ready for a beta release when all of the
-following checks pass:
+Redshift and Teradata are eligible for beta releases under these checks:
 
 - the focused issue #94 regression suite passes;
 - documentation matches the runtime capability matrix;
-- all three report no bounded-memory streaming, freshness probe, statistics
+- both report no bounded-memory streaming, freshness probe, statistics
   histogram or source snapshot provider;
-- Databricks requires an explicit split key;
 - Redshift and Teradata do not advertise native tokenization and require an
   explicit Arrow fallback;
 - the release notes identify the missing live-source, reconnect, timeout,
   mutation, scale and publication evidence.
 
-`tests/test_capabilities.py::test_issue_94_beta_release_gate_is_conservative`
-locks the status and safety constraints. Passing this gate permits a beta
-release. It does not satisfy the live evidence required to promote a dialect
-from `beta` to `supported`.
+`tests/test_capabilities.py::test_source_certification_does_not_change_capability_limits`
+checks source status and capability limits. The offline checks do not replace
+source-specific live evidence for promotion from `beta` to `supported`.
 
 ## BigQuery beta gate
 
@@ -57,7 +54,7 @@ or DDL.
 
 ## Important limits and fallbacks
 
-- **Streaming:** these five dialects use synchronous SQLAlchemy drivers. The
+- **Streaming:** the dialects in the matrix above use synchronous SQLAlchemy drivers. The
   `stream_split_query` compatibility API fetches the complete result before
   yielding batches. `STREAMING_PARQUET=1` can stream Parquet encoding after that
   fetch, but does **not** bound source-result memory. Use smaller split ranges,
@@ -92,7 +89,7 @@ or DDL.
   routes plaintext source values through proxy memory and network; it emits the
   structured `arrow_tokenization_fallback` warning, a monitor counter, and
   per-table fallback details. Neither logs nor metrics contain values or keys.
-- **Snapshots and histograms:** these five sources have no source-snapshot
+- **Snapshots and histograms:** these sources have no source-snapshot
   provider and no stats-histogram reader. Independent split reads are best
   effort and may observe different commits. Count-balanced planning uses NTILE
   where enabled; a failed/empty quantile query falls back to equal-span ranges.
@@ -134,6 +131,58 @@ $env:INTEGRATION_ORACLE_PK_COLUMN = "ID"
 # and INTEGRATION_BIGQUERY_* table/view/key/date values.
 .\.venv\Scripts\python.exe -m pytest tests/test_integration_source_capabilities.py -q
 ```
+
+### Databricks live exit gate (#189)
+
+The supported scope is Azure Databricks Pro SQL Warehouse. The gate passed
+on 2026-12-01 with warehouse SQL version `2026.47`, SQLAlchemy `2.0.49`,
+`databricks-sqlalchemy` `2.0.10`, and `databricks-sql-connector` `4.9.0`.
+Repeated runs used fresh schemas and removed them afterward. The final run
+returned four rows in two Parquet splits after mutation, and the 50 ms
+proxy query deadline surfaced after 62 ms.
+
+The Lite package requires SQLAlchemy 2.0.x. With SQLAlchemy 2.1.1 and
+`databricks-sql-connector` 4.6.0 or 4.9.0, SQLAlchemy's compiled result handler
+rejects the connector's `Row` objects during reflection. The package caps
+SQLAlchemy below 2.1 until the connector is compatible.
+
+Set `DATABRICKS_HOST` to the workspace hostname without `https://`, and set
+`DATABRICKS_HTTP_PATH` and `DATABRICKS_TOKEN` as described in the
+[operator runbook](ORACLE_DATABRICKS_OPERATOR_RUNBOOK.md#33-databricks-prerequisites).
+Set `DATABRICKS_CATALOG` to a dedicated Unity Catalog **test** catalog with
+managed storage. The test identity needs SQL warehouse access and permission
+to create schemas and manage Delta tables and views in that catalog. The gate creates
+a uniquely named schema with one table and one view, mutates only that table,
+and drops the view, table, and schema on teardown. No production table is needed.
+
+```powershell
+$env:FSP_RUN_SOURCE_CAPABILITY_GATES = "1"
+$env:FSP_RUN_DATABRICKS_EXIT_GATE = "1"
+$env:DATABRICKS_CATALOG = "<test catalog>"
+.\.venv\Scripts\python.exe -m pytest -q -rP `
+  'tests\test_integration_source_capabilities.py::test_source_capability_live_gate[databricks]' `
+  'tests\test_integration_source_capabilities.py::test_databricks_native_tokenization_readonly_live_gate' `
+  'tests\test_integration_source_capabilities.py::test_databricks_refresh_timeout_and_serving_live_gate'
+```
+
+The gate covers table/view discovery and reflection without a reflected PK,
+the exact row-count fallback, integer-range, date, NTILE and modulo reads
+(including a negative key), native tokenization with NULL and Unicode, and
+Parquet publication after insert, update and delete. A SigV4 client uses
+loopback TCP to exercise S3 list, HEAD, full and ranged GET. The gate checks
+the proxy-side deadline, a successful follow-up query, and pool disposal and
+recreation. This does not claim remote Fabric/TLS acceptance or that the
+warehouse cancels an already-running query when the proxy stops waiting.
+
+Databricks fetches the complete result before yielding batches. Use an explicit,
+unique, non-null integer key. Start with a conservative `split_target_rows`,
+prefer count-balanced ranges when key skew puts too many rows in one split,
+and keep expected split sizes below the effective cap to avoid truncation.
+`QUERY_MAX_ROWS` is a connection cap; larger per-table row/byte targets can
+raise the effective cap. Lower source concurrency if concurrent whole-split
+fetches exceed the process memory budget. Config Builder connection warnings
+and `/readyz` (`source.capability_gaps`) report the reasons, fallback choices,
+and costs.
 
 ### Local Oracle Free / Impala fixture
 
@@ -280,9 +329,10 @@ sources used four-row table/view fixtures with integer keys, timestamps, one
 NULL email, and one Unicode email. These are functional checks, not scale,
 memory, throughput, or production-certification benchmarks.
 
-Promotion from `beta` to `supported`, and closure of issue #94, remain pending:
+Redshift and Teradata promotion and the remaining work under issue #94 are
+tracked separately from the Databricks exit. Pending evidence includes:
 
-- Actual Databricks, Redshift, and Teradata endpoints and passing per-source
+- Actual Redshift and Teradata endpoints and passing per-source
   gates. Other databases or Spark substitutes do not certify these sources.
 - Fault-induced reconnect and real driver/database timeout tests. Disposing
   a healthy pool and reopening it verifies pool recreation, not recovery from

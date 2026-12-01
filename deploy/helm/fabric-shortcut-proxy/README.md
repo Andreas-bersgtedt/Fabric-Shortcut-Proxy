@@ -2,8 +2,8 @@
 
 This chart packages the FSP Manager, Python materializers, C++ serving Agents,
 storage, network policy, nginx proxy, and optional cert-manager ingress as one
-Helm release. Chart and application version `3.2.2` are the release candidate;
-the enterprise demo migration used the `3.1.0` baseline.
+Helm release. Chart and application version `3.2.3` use matching image tags by
+default; the enterprise demo migration used the `3.1.0` baseline.
 
 ## Prerequisites
 
@@ -214,7 +214,9 @@ mismatches and unmapped identities fail closed.
   Their uploads also require a writable `TMPDIR` inside the allowed residency
   boundary. Enable `federation.replicaUploadSpool.enabled` and set a
   positive whole-number `sizeLimit`, such as `20Gi`, to mount an `emptyDir`
-  for the Manager, whose root filesystem remains read-only. Verify the node's
+  and set the Manager's `TMPDIR` to it. Config Builder module installs use
+  a separate temporary directory under `manager.modulePackagesDir`.
+  The Manager's root filesystem remains read-only. Verify the node's
   ephemeral-storage location and encryption, size it for concurrent uploads,
   and configure appropriate `manager.resources` ephemeral-storage requests and
   limits. Kubelet accounting and eviction are not a hard disk quota; verify
@@ -273,6 +275,12 @@ mismatches and unmapped identities fail closed.
   Defaults to `http://fsp-manager:9200`, the in-cluster service.
 - `manager.enabled`, `cppAgent.enabled`: turn off components a site does not
   run. A remote materializer site sets both to `false`.
+- `manager.modulePackagesDir`: writable Config Builder package target, default
+  `/config/module-packages`. Keep it on the Manager's config volume. When
+  Azure Files storage is enabled, materializers also add this path to `PYTHONPATH`.
+- `manager.userDirectorySeed`: optional bootstrap for `manager.userDirectoryFile`.
+  The init container writes the configured `users` and `groups` only if no
+  directory file exists; it does not overwrite existing role mappings.
 - `siteId`: short DNS-label prefix for the materializer `AGENT_ID`
   (`<siteId>-<pod>:9000`). Empty keeps the default `<hostname>:9000`. Set a
   unique value on every site that registers with a shared Manager. Pod names
@@ -850,7 +858,7 @@ rollback policy until rollback no longer requires them.
 
 ## Release lifecycle
 
-The deployment script packages `fabric-shortcut-proxy-3.2.2.tgz` in a temporary directory and
+The deployment script packages `fabric-shortcut-proxy-3.2.3.tgz` in a temporary directory and
 runs `helm upgrade --install --atomic --take-ownership` through AKS Run Command. It also manages
 pinned cert-manager and ingress-nginx releases.
 

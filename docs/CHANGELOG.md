@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.2.3] - 2026-12-01
+
+### Added
+
+- Added opt-in Helm initialization for the Manager's Entra user and group
+  mappings without overwriting an existing directory file.
+
+### Changed
+
+- Marked Azure Databricks Pro SQL Warehouse supported after the
+  [#189 live gate](SOURCE_CAPABILITIES.md#databricks-live-exit-gate-189).
+  Config Builder and readiness report the capability gaps and fallback costs.
+  The source still requires an explicit integer split key and fetches each
+  complete split result before yielding batches.
+
+### Fixed
+
+- Restricted SQLAlchemy to 2.0.x because 2.1's compiled result handler rejects
+  Databricks SQL connector rows during reflection and query execution.
+- Used positive modulo for Databricks splits so negative keys are included.
+- Fixed Databricks identifier quoting for the Config Builder's exact row-count
+  fallback.
+- Fixed the Config Builder module selector so a stale desired profile does not
+  hide effectively enabled modules. In Helm, the Manager installs packages into
+  a writable target and keeps pip's temporary files separate from the bounded
+  replica-upload spool.
+- Fixed the Azure demo deployment to attach the application subnet's NSG
+  before provisioning AKS.
+
+### Validation
+
+- Added the Databricks live exit gate for discovery, split planning, native
+  tokenization, refresh after source mutations, query deadline and reconnect,
+  and signed S3 reads over a TCP listener.
+
 ## [3.2.2] - 2026-11-21
 
 ### Added
@@ -892,7 +927,8 @@ data appear as shortcut-readable table objects in Microsoft Fabric.
 - **Manager/Agent** control plane: table/snapshot registry, agent supervisor,
   gateway round-robin, heartbeats, leader-lease HA, rolling restart, retention GC.
 
-[Unreleased]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/3.2.2...HEAD
+[Unreleased]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/3.2.3...HEAD
+[3.2.3]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/3.2.2...3.2.3
 [3.2.2]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/3.2.1...3.2.2
 [3.2.1]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/3.2.0...3.2.1
 [3.2.0]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/3.1.0...3.2.0

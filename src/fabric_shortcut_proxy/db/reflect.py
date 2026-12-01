@@ -16,11 +16,13 @@ import asyncio
 from sqlalchemy import create_engine
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import URL, Engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from fabric_shortcut_proxy.db.capabilities import capabilities_for_db_url, missing_required_fields
 from fabric_shortcut_proxy.db.executor import _make_async_engine, sqlalchemy_type_to_iceberg, _split_qualified
 from fabric_shortcut_proxy.observability.logging import get_logger
+from fabric_shortcut_proxy.planner.dialects import get_dialect
 
 log = get_logger(__name__)
 
@@ -399,6 +401,16 @@ class SchemaReflector:
         """Fast row estimate from catalog stats; None if unavailable."""
         drv = self._url.drivername
         caps = capabilities_for_db_url(f"{drv}://")
+        if caps.flavor == "databricks":
+            ident = get_dialect(f"{drv}://").quote_qualified(source_table)
+            try:
+                row = await self._run(
+                    lambda conn: conn.execute(text(f"SELECT COUNT(*) FROM {ident}")).scalar_one()
+                )
+            except SQLAlchemyError as exc:
+                log.warning("source_count_unavailable", flavor=caps.flavor, error_type=type(exc).__name__)
+                return None
+            return int(row)
         try:
             if drv.startswith("postgresql"):
                 row = await self._run(
@@ -444,7 +456,7 @@ class SchemaReflector:
             if caps.supports_fast_row_estimate:
                 return None
 
-            # sqlite / oracle / databricks / other: fallback exact count
+            # sqlite / oracle / other: fallback exact count
             schema, name = _split_qualified(source_table)
             ident = f'"{name}"' if not schema else f'"{schema}"."{name}"'
             row = await self._run(lambda conn: conn.execute(text(f"SELECT COUNT(*) FROM {ident}")).scalar())

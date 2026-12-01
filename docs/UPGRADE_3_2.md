@@ -1,25 +1,40 @@
 # Upgrade to 3.2
 
-Version 3.2.2 includes the 3.2.0 operator API contract and GCP GKE/GCS
-deployment support. It adds live GCS mount and BigQuery beta support, GKE
-Workload Identity configuration, GCS catalog and replica stores, signed
-regional-reader profiles, and a live Fabric OneLake shortcut read. AWS, shared
-cross-cloud failover, and other provider production exits remain separate work.
+Version 3.2.3 adds scoped Azure Databricks Pro SQL Warehouse support and fixes
+Config Builder module installs, the Helm Manager replica spool, and the Azure
+demo's application subnet deployment. It retains the 3.2.0 operator API contract
+and 3.2.2 GKE/GCS support. AWS and shared cross-cloud failover remain separate work.
 
 ## Before upgrading
 
 - Back up the configuration and encrypted credential store using the
-  [backup guidance](BACKUP_RESTORE.md). Keep the 3.1.0 images and chart
-  available for rollback.
-- Upgrade Lite and Enterprise together. Enterprise 3.2.2 requires exactly
-  `fabric-shortcut-proxy==3.2.2`. Roll out matching Manager, Python
+  [backup guidance](BACKUP_RESTORE.md). Keep the images and chart from the
+  version you are upgrading from available for rollback.
+- Upgrade Lite and Enterprise together. Enterprise 3.2.3 requires exactly
+  `fabric-shortcut-proxy==3.2.3`. Roll out matching Manager, Python
   materializer, catalog, and regional-reader images.
-- The chart defaults to Python and C++ image tags `3.2.2`. Publish and verify
+- The chart defaults to Python and C++ image tags `3.2.3`. Publish and verify
   those images before deploying, or configure the intended immutable image
   digests. The C++ serving Agent has its own versioning.
 - Quiesce configuration writes during a mixed-version rollout. The 3.1.0
   runtime does not enforce the new revision contract or cooperate with its
   writer lock.
+
+## Databricks
+
+The Lite package requires SQLAlchemy 2.0.x for Databricks connector
+compatibility. Choose an explicit, unique, non-null integer split key.
+Modulo splits now include negative keys; refresh existing Databricks tables
+that use modulo splits and can contain negative keys to republish those rows.
+`/readyz` and Config Builder describe the fallback costs, including whole-split
+fetches. See the [Databricks live gate and split sizing guidance](SOURCE_CAPABILITIES.md#databricks-live-exit-gate-189).
+
+## Helm Manager
+
+Keep `manager.modulePackagesDir` on writable config storage. If you enabled
+`federation.replicaUploadSpool`, verify that the rendered Manager has one
+`TMPDIR` entry pointing at `/run/fsp-replica-spool`. The module installer uses a
+separate temporary directory under the package target.
 
 ## Operator API changes
 
@@ -53,7 +68,7 @@ before configuring the beta workloads.
 ## Rollback
 
 Stop configuration writes, roll back the chart and matching images together,
-and verify readiness and the previous regional reads. Configuration saved by
-3.2.2 is not automatically reverted; verify it against 3.1.0 or restore the
-pre-upgrade backup before resuming writes. Do not assume that a 3.1.0 client
-enforces `If-Match`.
+and verify readiness and the previous source and regional reads. Configuration
+saved by 3.2.3 is not automatically reverted; verify it against the rollback
+version or restore the pre-upgrade backup before resuming writes. Do not assume
+that a 3.1.0 client enforces `If-Match`.

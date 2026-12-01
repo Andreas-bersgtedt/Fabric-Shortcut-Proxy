@@ -113,8 +113,9 @@ Non-async dialects use a sync threadpool fallback. Databricks needs an explicit 
 because primary-key reflection is unavailable, and an `http_path` to a SQL warehouse. SQL
 Server accepts a SQL login, Windows (Integrated Security), or an Entra ID service principal —
 choose the method in the Config Builder or set it in the `DB_URL` (see
-[CONFIGURATION.md](../CONFIGURATION.md) §6). Databricks, Redshift and Teradata are beta;
-Impala is supported for CDP 7.1.7 / Impala 3.4. Use pass-through columns or
+[CONFIGURATION.md](../CONFIGURATION.md) §6). Databricks is supported for the tested Azure
+Databricks Pro SQL Warehouse scope; Impala is supported for CDP 7.1.7 / Impala 3.4.
+Redshift and Teradata are beta. Use pass-through columns or
 explicitly opt into Arrow fallback where
 native tokenization is unavailable.
 

@@ -106,6 +106,9 @@ async def test_install_uses_allowlisted_profile(monkeypatch, tmp_path):
     import module_installer
 
     monkeypatch.setenv("FSP_CONFIG_DIR", str(tmp_path))
+    packages_dir = tmp_path / "module-packages"
+    monkeypatch.setenv("FSP_MODULE_PACKAGES_DIR", str(packages_dir))
+    monkeypatch.setenv("TMPDIR", "/run/fsp-replica-spool")
     calls = []
 
     class FakeProcess:
@@ -125,9 +128,11 @@ async def test_install_uses_allowlisted_profile(monkeypatch, tmp_path):
 
     assert accepted["desired"] == ["postgres"]
     assert module_installer.status()["status"] == "succeeded"
-    command = calls[0][0]
+    command, options = calls[0]
     assert "--target" in command
     target = command[command.index("--target") + 1]
-    assert target == "/tmp/fsp-module-packages"
+    assert target == str(packages_dir)
+    assert options["env"]["TMPDIR"] == str(packages_dir / ".tmp")
+    assert options["env"]["PIP_CACHE_DIR"] == str(packages_dir / ".tmp" / "pip-cache")
     assert "asyncpg" in command
     assert "not-a-package" not in command

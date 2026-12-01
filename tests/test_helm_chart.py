@@ -276,9 +276,9 @@ def test_manager_replica_upload_spool_is_opt_in_and_bounded() -> None:
     manager = configured["containers"][0]
     assert manager["securityContext"]["readOnlyRootFilesystem"] is True
     assert configured["securityContext"]["fsGroup"] == 10001
-    assert next(item for item in manager["env"] if item["name"] == "TMPDIR") == {
+    assert [item for item in manager["env"] if item["name"] == "TMPDIR"] == [{
         "name": "TMPDIR", "value": "/run/fsp-replica-spool",
-    }
+    }]
     assert next(item for item in manager["volumeMounts"] if item["name"] == "replica-upload-spool") == {
         "name": "replica-upload-spool", "mountPath": "/run/fsp-replica-spool",
     }

@@ -214,7 +214,9 @@ mismatches and unmapped identities fail closed.
   Their uploads also require a writable `TMPDIR` inside the allowed residency
   boundary. Enable `federation.replicaUploadSpool.enabled` and set a
   positive whole-number `sizeLimit`, such as `20Gi`, to mount an `emptyDir`
-  for the Manager, whose root filesystem remains read-only. Verify the node's
+  and set the Manager's `TMPDIR` to it. Config Builder module installs use
+  a separate temporary directory under `manager.modulePackagesDir`.
+  The Manager's root filesystem remains read-only. Verify the node's
   ephemeral-storage location and encryption, size it for concurrent uploads,
   and configure appropriate `manager.resources` ephemeral-storage requests and
   limits. Kubelet accounting and eviction are not a hard disk quota; verify

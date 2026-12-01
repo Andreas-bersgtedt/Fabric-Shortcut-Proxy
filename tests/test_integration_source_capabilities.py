@@ -904,6 +904,9 @@ async def test_source_capability_live_gate(dialect: str, monkeypatch, request):
 
 @pytest.mark.asyncio
 async def test_bigquery_live_edge_cases(monkeypatch, bigquery_exit_fixture):
+    from sqlalchemy import create_engine
+    from sqlalchemy.exc import DatabaseError
+
     if not _live_gate_enabled(
         "BIGQUERY",
         ("PROJECT", "DATASET"),
@@ -923,6 +926,44 @@ async def test_bigquery_live_edge_cases(monkeypatch, bigquery_exit_fixture):
     table = table.removeprefix(f"{os.environ['BIGQUERY_PROJECT']}.")
     integer_key = os.environ["INTEGRATION_BIGQUERY_INTEGER_KEY"]
     dialect = get_dialect(db_url)
+    byte_cap_connection = _connection("BIGQUERY", "bigquery")
+    byte_cap_connection["query"]["maximum_bytes_billed"] = "1"
+    byte_cap_engine = create_engine(build_url(**byte_cap_connection))
+    try:
+        with pytest.raises(DatabaseError, match="Query exceeded limit for bytes billed"):
+            with byte_cap_engine.connect() as connection:
+                connection.exec_driver_sql(
+                    f"SELECT SUM(id) FROM {dialect.quote_qualified(table)}"
+                )
+    finally:
+        byte_cap_engine.dispose()
+
+    row_cap_table = TableDef(
+        name="issue194_row_cap",
+        source_table=table,
+        key_column=integer_key,
+        schema=await executor.derive_table_schema(table),
+        num_splits=1,
+        split_strategy="modulo",
+        split_target_rows=0,
+        split_target_bytes=0,
+    )
+    row_cap_split = SplitDescriptor(
+        split_index=0,
+        num_splits=1,
+        object_key="issue194/row-cap.parquet",
+        watermark_ms=0,
+        table=row_cap_table,
+        split_key_column=integer_key,
+    )
+    with monkeypatch.context() as row_cap:
+        row_cap.setattr(config, "QUERY_MAX_ROWS", 1)
+        row_cap_sql, row_cap_params = build_split_query(row_cap_split)
+        assert row_cap_params["max_rows"] == 1
+        assert len(
+            await executor.execute_split_query(row_cap_sql, row_cap_params, 0)
+        ) == 1
+
     empty_sql = (
         f"SELECT COUNT(*) FROM {dialect.quote_qualified(table)} "
         f"WHERE {dialect.quote(integer_key)} = 999999"

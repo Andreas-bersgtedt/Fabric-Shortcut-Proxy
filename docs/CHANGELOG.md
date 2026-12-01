@@ -26,8 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Passed the isolated BigQuery live gate in `us-central1`: discovery, range and
   modulo coverage, negative key, date bounds, refresh after mutations, signed
-  S3 list/HEAD/full/range reads, timeout and reconnect. The run executed 32
-  queries under a 100-query cap and a 10 MiB billed-bytes ceiling per query.
+  S3 list/HEAD/full/range reads, timeout and reconnect. The run executed 34
+  queries under a 100-query cap and a 10 MiB billed-bytes ceiling per query,
+  and verified one-row and billed-bytes rejection limits.
 
 ## [3.2.3] - 2026-12-01
 

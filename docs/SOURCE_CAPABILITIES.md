@@ -41,15 +41,16 @@ BigQuery is supported for read-only source access after the live gate passed on
 2026-12-01. The gate used an isolated, temporary dataset in `us-central1` and
 removed it during teardown. It recorded 32 query executions against a hard
 limit of 100, with a 10 MiB billed-bytes ceiling per query. At $6.25 per TiB,
-the query ceiling was $0.00190735; this is a worst-case estimate, not a reported
-bill.
+the query ceiling was $0.00202656; this is a worst-case estimate, not a
+reported bill.
 
 The gate covers table/view discovery and schema reflection, integer and date
 bounds, range and modulo coverage including a negative key, exact counts, and
 pool reconnect. It also checks content-hash refresh after insert/update/delete,
 signed loopback S3 list/HEAD/full/range reads, unsigned denial, the proxy query
 deadline, a follow-up query, read-only SQL rejection, empty results, and JSON
-serialization of repeated and nested values.
+serialization of repeated and nested values. It verifies a one-row query cap
+and that a one-byte billed-bytes setting rejects a scanning query.
 
 BigQuery uses synchronous SQLAlchemy execution and requires an explicit
 integer split key. It has no primary-key reflection, fast row estimate,

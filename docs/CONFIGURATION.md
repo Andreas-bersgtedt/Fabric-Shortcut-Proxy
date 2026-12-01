@@ -202,6 +202,10 @@ For BigQuery, `gcp-project` is the project and `dataset` is the default dataset.
 The optional `location` query parameter is the dataset or processing region.
 Use Application Default Credentials or workload identity; do not put a key,
 username, password, or service-account JSON in `DB_URL` or Helm values.
+BigQuery source queries do not yet have a proxy-level maximum-bytes-billed
+setting, so configure project-side billing controls. Each split query fetches
+its complete result before Parquet generation; repeated and structured values
+are serialized as JSON text.
 
 For SQL Server, the proxy host must trust the server certificate and the URL
 hostname must match it.

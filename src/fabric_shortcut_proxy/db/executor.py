@@ -70,6 +70,13 @@ def _normalize_bigquery_row(row: dict[str, Any], connection: str) -> dict[str, A
         for key, value in row.items()
     }
 
+
+def _filter_nested_bigquery_columns(columns: list[dict], source_url: str) -> list[dict]:
+    if "bigquery" not in source_url.lower():
+        return columns
+    return [column for column in columns if "." not in column["name"]]
+
+
 _engine: AsyncEngine | None = None
 _sync_engine: Engine | None = None
 _SQL_COPT_SS_ACCESS_TOKEN = 1256
@@ -858,6 +865,7 @@ async def introspect_columns(table: str, connection: str = "default") -> list[st
         cols = await asyncio.to_thread(
             lambda: inspect(_sync_engine_for(connection)).get_columns(name, schema=schema)
         )
+    cols = _filter_nested_bigquery_columns(cols, _db_url_for(connection))
     return [c["name"] for c in cols]
 
 
@@ -1060,12 +1068,14 @@ async def reflect_columns(source_table: str, connection: str = "default") -> lis
     if _async_mode_for(connection):
         engine = _engine_for(connection)
         async with engine.connect() as conn:
-            return await conn.run_sync(
+            cols = await conn.run_sync(
                 lambda sync_conn: inspect(sync_conn).get_columns(name, schema=schema)
             )
-    return await asyncio.to_thread(
-        lambda: inspect(_sync_engine_for(connection)).get_columns(name, schema=schema)
-    )
+    else:
+        cols = await asyncio.to_thread(
+            lambda: inspect(_sync_engine_for(connection)).get_columns(name, schema=schema)
+        )
+    return _filter_nested_bigquery_columns(cols, _db_url_for(connection))
 
 
 async def reflect_primary_key(source_table: str, connection: str = "default") -> list[str]:

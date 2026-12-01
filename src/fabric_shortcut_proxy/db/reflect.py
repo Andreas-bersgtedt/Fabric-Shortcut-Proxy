@@ -20,7 +20,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from fabric_shortcut_proxy.db.capabilities import capabilities_for_db_url, missing_required_fields
-from fabric_shortcut_proxy.db.executor import _make_async_engine, sqlalchemy_type_to_iceberg, _split_qualified
+from fabric_shortcut_proxy.db.executor import (
+    _filter_nested_bigquery_columns,
+    _make_async_engine,
+    _split_qualified,
+    sqlalchemy_type_to_iceberg,
+)
 from fabric_shortcut_proxy.observability.logging import get_logger
 from fabric_shortcut_proxy.planner.dialects import get_dialect
 
@@ -379,6 +384,7 @@ class SchemaReflector:
     async def columns(self, source_table: str) -> list[dict]:
         schema, name = _split_qualified(source_table)
         cols = await self._run(lambda c: inspect(c).get_columns(name, schema=schema))
+        cols = _filter_nested_bigquery_columns(cols, self._url.drivername)
         source_dialect = "bigquery" if "bigquery" in self._url.drivername.lower() else None
         return [
             {

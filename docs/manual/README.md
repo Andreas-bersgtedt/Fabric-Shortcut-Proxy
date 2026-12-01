@@ -1,6 +1,6 @@
 # Fabric Shortcut Proxy User Manual
 
-Version 3.2.3
+Version 3.2.4
 
 This manual is the end-to-end guide to installing, configuring, and operating the
 Fabric Shortcut Proxy. It is organized into chapters (files) that each cover one
@@ -14,7 +14,7 @@ duplicating it.
 ## Who this is for
 
 - Operators standing up the proxy next to a SQL Server, PostgreSQL, Oracle,
-  Databricks, Amazon Redshift, Teradata, or Apache Impala source, or in front of
+  Databricks, Amazon Redshift, Teradata, Apache Impala, or Google BigQuery source, or in front of
   an existing file share or object store.
 - Administrators wiring Microsoft Fabric shortcuts to on-premises or private-network
   data without copying it into OneLake.

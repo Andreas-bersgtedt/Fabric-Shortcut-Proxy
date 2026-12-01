@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.2.4] - 2026-12-01
+
+### Changed
+
+- Promoted BigQuery from beta to supported after the
+  [#194 live exit gate](SOURCE_CAPABILITIES.md#bigquery-live-exit-gate-194).
+  BigQuery still requires an explicit integer split key and fetches each full
+  split result before Parquet generation.
+
+### Fixed
+
+- Normalized BigQuery modulo results so negative integer keys are assigned to a
+  split instead of being omitted.
+- Filtered nested BigQuery field paths from top-level schema reflection and
+  quote explicit nested expressions as path segments.
+- Included BigQuery support status and capability gaps in `/readyz`.
+
+### Validation
+
+- Passed the isolated BigQuery live gate in `us-central1`: discovery, range and
+  modulo coverage, negative key, date bounds, refresh after mutations, signed
+  S3 list/HEAD/full/range reads, timeout and reconnect. The run executed 34
+  queries under a 100-query cap and a 10 MiB billed-bytes ceiling per query,
+  and verified one-row and billed-bytes rejection limits.
+
 ## [3.2.3] - 2026-12-01
 
 ### Added
@@ -927,7 +952,8 @@ data appear as shortcut-readable table objects in Microsoft Fabric.
 - **Manager/Agent** control plane: table/snapshot registry, agent supervisor,
   gateway round-robin, heartbeats, leader-lease HA, rolling restart, retention GC.
 
-[Unreleased]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/3.2.3...HEAD
+[Unreleased]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/3.2.4...HEAD
+[3.2.4]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/3.2.3...3.2.4
 [3.2.3]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/3.2.2...3.2.3
 [3.2.2]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/3.2.1...3.2.2
 [3.2.1]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/3.2.0...3.2.1

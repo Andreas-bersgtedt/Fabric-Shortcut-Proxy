@@ -143,6 +143,11 @@ class BigQueryDialect(Dialect):
     quote_open = "`"
     quote_close = "`"
 
+    def quote(self, ident: str) -> str:
+        return ".".join(
+            f"`{part.replace('`', '``')}`" for part in ident.split(".")
+        )
+
     def build_select(
         self,
         *,
@@ -153,9 +158,12 @@ class BigQueryDialect(Dialect):
         split_index_param: str,
         max_rows_param: str,
     ) -> str:
+        remainder = (
+            f"MOD(MOD({self.cast_int(pk)}, :{num_splits_param}) "
+            f"+ :{num_splits_param}, :{num_splits_param})"
+        )
         predicate = (
-            f"(MOD({self.cast_int(pk)}, :{num_splits_param})) "
-            f"= :{split_index_param}"
+            f"({remainder}) = :{split_index_param}"
         )
         return (
             f"SELECT {projected} "

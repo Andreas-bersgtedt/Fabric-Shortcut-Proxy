@@ -18,14 +18,18 @@ def test_flavor_from_db_url():
     assert flavor_from_db_url("sqlite+aiosqlite:///x.db") == "sqlite"
 
 
-def test_bigquery_is_conservative_beta_source():
+def test_bigquery_is_supported_with_explicit_limits():
     matrix = capability_matrix()
     bigquery = matrix["bigquery"]
-    assert bigquery["support_status"] == "beta"
+    assert bigquery["support_status"] == "supported"
     assert bigquery["execution_mode"] == "sync-threadpool-fallback"
     assert bigquery["supports_primary_key_reflection"] is False
     assert bigquery["requires_explicit_split_key"] is True
     assert bigquery["supports_view_listing"] is True
+    assert bigquery["supports_streaming_query"] is False
+    assert bigquery["supports_freshness_probe"] is False
+    assert bigquery["supports_fast_row_estimate"] is False
+    assert bigquery["source_snapshot_provider"] == "none"
 
 
 def test_capability_matrix_has_oracle_and_databricks():
@@ -96,7 +100,7 @@ def test_expanded_sources_capabilities_are_conservative():
 
 def test_source_capability_matrix_exposes_evidence_and_gap_contract():
     matrix = capability_matrix()
-    for flavor in ("oracle", "databricks", "redshift", "teradata", "impala"):
+    for flavor in ("oracle", "databricks", "redshift", "teradata", "impala", "bigquery"):
         source = matrix[flavor]
         assert source["support_status"] in {"supported", "beta", "preview"}
         assert source["supports_streaming_query"] is False
@@ -116,15 +120,16 @@ def test_source_certification_does_not_change_capability_limits():
     matrix = capability_matrix()
     assert {
         flavor: matrix[flavor]["support_status"]
-        for flavor in ("oracle", "databricks", "redshift", "teradata", "impala")
+        for flavor in ("oracle", "databricks", "redshift", "teradata", "impala", "bigquery")
     } == {
         "oracle": "supported",
         "databricks": "supported",
         "redshift": "beta",
         "teradata": "beta",
         "impala": "supported",
+        "bigquery": "supported",
     }
-    for flavor in ("databricks", "redshift", "teradata"):
+    for flavor in ("databricks", "redshift", "teradata", "bigquery"):
         source = matrix[flavor]
         assert source["supports_streaming_query"] is False
         assert source["supports_freshness_probe"] is False
@@ -147,7 +152,7 @@ def test_capability_documentation_matches_source_matrix():
     document = (
         Path(__file__).parents[1] / "docs" / "SOURCE_CAPABILITIES.md"
     ).read_text(encoding="utf-8")
-    for flavor in ("oracle", "databricks", "redshift", "teradata", "impala"):
+    for flavor in ("oracle", "databricks", "redshift", "teradata", "impala", "bigquery"):
         caps = matrix[flavor]
         row = next(
             line for line in document.splitlines()

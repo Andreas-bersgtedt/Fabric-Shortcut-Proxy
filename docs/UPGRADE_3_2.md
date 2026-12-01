@@ -1,19 +1,20 @@
 # Upgrade to 3.2
 
-Version 3.2.3 adds scoped Azure Databricks Pro SQL Warehouse support and fixes
-Config Builder module installs, the Helm Manager replica spool, and the Azure
-demo's application subnet deployment. It retains the 3.2.0 operator API contract
-and 3.2.2 GKE/GCS support. AWS and shared cross-cloud failover remain separate work.
+Version 3.2.4 adds supported, read-only BigQuery source access after a live
+certification gate. It fixes negative-key modulo handling, nested-field
+reflection, and BigQuery readiness reporting. It retains the 3.2.0 operator API
+contract, 3.2.2 GKE/GCS support, and 3.2.3 Azure Databricks Pro SQL Warehouse
+support. AWS and shared cross-cloud failover remain separate work.
 
 ## Before upgrading
 
 - Back up the configuration and encrypted credential store using the
   [backup guidance](BACKUP_RESTORE.md). Keep the images and chart from the
   version you are upgrading from available for rollback.
-- Upgrade Lite and Enterprise together. Enterprise 3.2.3 requires exactly
-  `fabric-shortcut-proxy==3.2.3`. Roll out matching Manager, Python
+- Upgrade Lite and Enterprise together. Enterprise 3.2.4 requires exactly
+  `fabric-shortcut-proxy==3.2.4`. Roll out matching Manager, Python
   materializer, catalog, and regional-reader images.
-- The chart defaults to Python and C++ image tags `3.2.3`. Publish and verify
+- The chart defaults to Python and C++ image tags `3.2.4`. Publish and verify
   those images before deploying, or configure the intended immutable image
   digests. The C++ serving Agent has its own versioning.
 - Quiesce configuration writes during a mixed-version rollout. The 3.1.0
@@ -28,6 +29,16 @@ Modulo splits now include negative keys; refresh existing Databricks tables
 that use modulo splits and can contain negative keys to republish those rows.
 `/readyz` and Config Builder describe the fallback costs, including whole-split
 fetches. See the [Databricks live gate and split sizing guidance](SOURCE_CAPABILITIES.md#databricks-live-exit-gate-189).
+
+## BigQuery
+
+BigQuery is supported for read-only source access. Install the `bigquery` extra,
+configure the GCP project and dataset, and authenticate with ADC or workload
+identity. Choose an explicit integer split key. BigQuery has synchronous
+execution and fetches each complete split result before Parquet generation; it
+does not provide primary-key reflection, bounded-memory streaming, or a
+production per-query billed-bytes setting. Apply project-level billing controls.
+See the [BigQuery live gate and capability limits](SOURCE_CAPABILITIES.md#bigquery-live-exit-gate-194).
 
 ## Helm Manager
 
@@ -69,6 +80,6 @@ before configuring the beta workloads.
 
 Stop configuration writes, roll back the chart and matching images together,
 and verify readiness and the previous source and regional reads. Configuration
-saved by 3.2.3 is not automatically reverted; verify it against the rollback
+saved by 3.2.4 is not automatically reverted; verify it against the rollback
 version or restore the pre-upgrade backup before resuming writes. Do not assume
 that a 3.1.0 client enforces `If-Match`.

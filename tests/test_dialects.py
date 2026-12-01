@@ -71,6 +71,33 @@ def test_dialect_quoting():
     assert TeradataDialect().quote("id") == '"id"'
     assert ImpalaDialect().quote("id") == "`id`"
     assert BigQueryDialect().quote("id") == "`id`"
+    assert BigQueryDialect().quote("details.category") == "`details`.`category`"
+
+
+def test_bigquery_nested_projection_quotes_path_segments():
+    column = ColumnDef(
+        field_id=3,
+        name="category",
+        source="details.category",
+        iceberg_type="string",
+    )
+
+    projected, output, params = BigQueryDialect().render_projection(column, "0")
+
+    assert projected == "`details`.`category` AS `category`"
+    assert output == "`category`"
+    assert params == {}
+
+
+def test_bigquery_split_normalizes_negative_modulo(monkeypatch):
+    monkeypatch.setattr(config, "DB_URL", "bigquery://gcp-project/dataset")
+
+    sql, _ = build_split_query(_split())
+
+    assert (
+        "MOD(MOD(CAST(`id` AS INT64), :num_splits) + :num_splits, :num_splits)"
+        in sql
+    )
 
 
 def test_dialect_cast_type():

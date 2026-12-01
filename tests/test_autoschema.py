@@ -19,6 +19,7 @@ from fabric_shortcut_proxy import config
 from fabric_shortcut_proxy.config import TableDef
 import fabric_shortcut_proxy.db.executor as executor
 from fabric_shortcut_proxy.db.executor import (
+    _filter_nested_bigquery_columns,
     sqlalchemy_type_to_iceberg,
     derive_table_schema,
     resolve_tables,
@@ -97,6 +98,17 @@ def test_type_mapping_bigquery_repeated_and_nested_values_are_json_string():
     assert sqlalchemy_type_to_iceberg(ARRAY(STRING()), "bigquery") == "string"
     assert sqlalchemy_type_to_iceberg(RECORD, "bigquery") == "string"
     assert sqlalchemy_type_to_iceberg(STRUCT, "bigquery") == "string"
+
+
+def test_bigquery_reflection_keeps_struct_column_not_nested_paths():
+    columns = [
+        {"name": "id"},
+        {"name": "details"},
+        {"name": "details.category"},
+    ]
+
+    assert _filter_nested_bigquery_columns(columns, "bigquery://project/dataset") == columns[:2]
+    assert _filter_nested_bigquery_columns(columns, "sqlite:///local.db") == columns
 
 
 def test_type_mapping_rejects_nested_composite_types():

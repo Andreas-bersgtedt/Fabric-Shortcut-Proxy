@@ -335,6 +335,7 @@
           "properties": {
             "enabled": { "type": "boolean" },
             "operatorSecretName": { "type": "string", "minLength": 1 },
+            "forwardedAllowIps": { "type": "string", "minLength": 1 },
             "materializerLifecycle": {
               "type": "object",
               "additionalProperties": false,

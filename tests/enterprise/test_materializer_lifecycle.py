@@ -45,6 +45,7 @@ class Supervisor:
 def register(registry, name="agent-1"):
     return registry.register(RegisterRequest(
         agent_id=name, host="127.0.0.1", port=9100, os="linux", version="test",
+        capabilities=["materializer"],
     ))
 
 
@@ -69,7 +70,7 @@ def setup_lifecycle(monkeypatch, tmp_path):
     return lifecycle, reg, supervisors, store
 
 
-def app_for(lifecycle, registry, *, user=None, token=""):
+def app_for(lifecycle, registry, *, user=None, token="", trusted_proxies=None, client_host="127.0.0.1"):
     app = FastAPI()
 
     @app.middleware("http")
@@ -79,7 +80,13 @@ def app_for(lifecycle, registry, *, user=None, token=""):
         return await call_next(request)
 
     app.include_router(create_admin_router(registry, [], token=token, lifecycle=lifecycle))
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://mgr")
+    if trusted_proxies is not None:
+        from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+        app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=trusted_proxies)
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=(client_host, 12345)), base_url="http://mgr",
+    )
 
 
 def body(action="restart", target="all"):
@@ -209,6 +216,34 @@ async def test_browser_mutation_protection(setup_lifecycle, headers):
     assert lifecycle.status() == {}
 
 
+@pytest.mark.parametrize("peer,origin,fetch_site,expected", [
+    ("10.244.2.1", "https://mgr", "same-origin", 202),
+    ("192.0.2.1", "https://mgr", "same-origin", 403),
+    ("10.244.2.1", "https://attacker.invalid", "same-origin", 403),
+    ("10.244.2.1", "http://mgr", "same-origin", 403),
+    ("10.244.2.1", "https://mgr", "cross-site", 403),
+])
+async def test_https_origin_behind_trusted_proxy(
+    setup_lifecycle, peer, origin, fetch_site, expected,
+):
+    lifecycle, reg, _, _ = setup_lifecycle
+    async with app_for(
+        lifecycle, reg, user=User("operator", roles=("system_administrator",)),
+        trusted_proxies="10.244.0.0/16", client_host=peer,
+    ) as client:
+        response = await client.post(
+            "/_manager/api/materializers/operations", json=body(),
+            headers={**HEADERS, "Origin": origin, "Sec-Fetch-Site": fetch_site,
+                     "X-Forwarded-Proto": "https"},
+        )
+    assert response.status_code == expected
+    if expected == 202:
+        await acknowledge(reg)
+        assert (await finish(lifecycle))["status"] == "succeeded"
+    else:
+        assert lifecycle.status() == {}
+
+
 async def test_stale_revision_and_invalid_scope_do_not_drain(setup_lifecycle):
     lifecycle, reg, _, _ = setup_lifecycle
     with pytest.raises(HTTPException) as stale:
@@ -336,10 +371,13 @@ async def test_kubernetes_restart_requires_fresh_identity_and_registration(setup
         async def identity(self, name):
             return self.identity_value
 
+        async def address(self, name):
+            return "127.0.0.1"
+
         async def restart(self, name):
             self.identity_value = "new-uid:0"
             self.ready_value = True
-            register(reg, name)
+            register(reg, f"site-{name}:9000")
 
         async def ready(self, name):
             return self.ready_value
@@ -348,6 +386,44 @@ async def test_kubernetes_restart_requires_fresh_identity_and_registration(setup
     await lifecycle.start("restart", "all", configuration_revision(), "operator")
     assert (await finish(lifecycle))["status"] == "succeeded"
     assert supervisors[0].calls == []
+
+
+async def test_kubernetes_drain_maps_site_prefixed_agent_id_by_verified_pod_address(
+    setup_lifecycle, monkeypatch,
+):
+    lifecycle, reg, _, _ = setup_lifecycle
+    monkeypatch.setattr(config, "MANAGER_SUPERVISION_MODE", "external")
+    reg.remove("agent-1")
+    agent_id = "demo-fsp-materializer-0:9000"
+    register(reg, agent_id)
+
+    class Kubernetes:
+        uid = "old-uid"
+
+        async def targets(self):
+            return ["fsp-materializer-0"]
+
+        async def address(self, name):
+            return "127.0.0.1"
+
+        async def identity(self, name):
+            return self.uid
+
+        async def restart(self, name):
+            self.uid = "new-uid"
+            register(reg, agent_id)
+
+        async def ready(self, name):
+            return True
+
+    lifecycle.external = Kubernetes()
+    preview = await lifecycle.preview()
+    assert preview["agent_targets"] == {agent_id: "fsp-materializer-0"}
+    await lifecycle.start("drain", "all", configuration_revision(), "operator")
+    await acknowledge(reg, name=agent_id)
+    operation = await finish(lifecycle)
+    assert operation["status"] == "succeeded"
+    assert operation["completed"] == ["fsp-materializer-0"]
 
 
 async def test_configuration_drift_during_restart_is_not_reported_as_applied(setup_lifecycle, monkeypatch):

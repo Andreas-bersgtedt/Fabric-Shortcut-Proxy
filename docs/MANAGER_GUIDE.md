@@ -88,6 +88,15 @@ deployment's outer operator authentication also permits the request. Do not put
 tokens in browser URLs. The older per-Agent restart/drain and rolling-restart APIs
 return 409 for managed materializers; use the tracked operations API instead.
 
+When TLS terminates at a reverse proxy, preserve the public `Host` header and set
+`X-Forwarded-Proto` to the external request scheme. Configure `FORWARDED_ALLOW_IPS`
+with the trusted proxy IPs or CIDRs; Helm exposes this as
+`manager.forwardedAllowIps` (default `127.0.0.1`). Without that trust, Manager sees
+HTTP behind an HTTPS ingress and rejects browser actions with
+`same-origin operator request required`. Trust only controlled proxy networks,
+restrict access to Manager, and do not use `*` to bypass this check. Changing the
+Helm value rolls the Manager; it does not require restarting materializers.
+
 Progress distinguishes queued, draining, restarting, waiting-ready, succeeded,
 failed, and interrupted operations. Success requires fresh process/container
 identity, registration, and readiness, not just command submission. Missing drain
@@ -124,6 +133,8 @@ Role, and a RoleBinding. Permissions are limited to reading the named materializ
 StatefulSet and reading/deleting its enumerated pods. There is no pod listing,
 exec, deployment patching, secret access, or cluster-wide role. UID ownership
 checks and delete preconditions prevent operations on unrelated or replaced pods.
+The Manager matches registered materializers to verified pod IPs, not agent-ID
+spelling; default `pod-name:9000` and site-prefixed IDs are supported.
 Autoscaling is rejected with this opt-in: change replicas through Helm so the
 exact pod-name permissions remain synchronized.
 

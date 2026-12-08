@@ -113,6 +113,22 @@ async def test_zero_replicas_is_empty(cluster):
         assert await adapter(client).targets() == []
 
 
+@pytest.mark.parametrize("address", ["10.244.1.12", "fd00::12", ""])
+async def test_address_uses_owner_verified_pod_ip(cluster, address):
+    _, pod, _, _, handle = cluster
+    pod["status"]["podIP"] = address
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        assert await adapter(client).address("fsp-materializer-1") == address
+
+
+async def test_address_rejects_malformed_pod_ip(cluster):
+    _, pod, _, _, handle = cluster
+    pod["status"]["podIP"] = "not-a-pod-address"
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(RuntimeError, match="invalid Pod address"):
+            await adapter(client).address("fsp-materializer-1")
+
+
 async def test_restart_deletes_only_owner_verified_pod_with_uid_precondition(cluster):
     _, _, _, requests, handle = cluster
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:

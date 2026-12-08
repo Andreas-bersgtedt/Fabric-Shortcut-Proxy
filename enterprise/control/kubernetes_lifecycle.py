@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ipaddress
+
 # ruff: noqa: TRY004 -- Malformed API responses use the lifecycle RuntimeError contract.
 import os
 import re
@@ -200,5 +202,21 @@ class KubernetesMaterializers:
                     if type(count) is int and 0 <= count <= 2**31 - 1:
                         return f'{pod["metadata"]["uid"]}:{count}'
                     raise RuntimeError("Kubernetes lifecycle materializer container identity is unavailable")
+
             return ""
         raise RuntimeError("Kubernetes lifecycle materializer container identity is unavailable")
+
+    async def address(self, name: str) -> str:
+        pod = await self._pod(name, missing_ok=True)
+        if pod is None:
+            return ""
+        status = pod.get("status", {})
+        if not isinstance(status, dict):
+            raise RuntimeError("Kubernetes lifecycle returned an invalid Pod status")
+        address = status.get("podIP", "")
+        if not address:
+            return ""
+        try:
+            return str(ipaddress.ip_address(address))
+        except ValueError:
+            raise RuntimeError("Kubernetes lifecycle returned an invalid Pod address") from None

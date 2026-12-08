@@ -721,6 +721,7 @@ const $ = (id) => document.getElementById(id);
 let tokenRequired = false;
 let sessionAuthenticated = false;
 let materializerTargets = new Set();
+let materializerAgentTargets = new Map();
 let materializerPoll = null;
 let monitorTimer = null;
 let fleetTimer = null;
@@ -912,7 +913,7 @@ function render(d) {
     const lifecycleDisabled = !a.supervised ? "disabled" : "";
     const startDisabled = lifecycleDisabled || (a.process_alive && !a.crash_looped ? "disabled" : "");
     const stopDisabled = lifecycleDisabled || (a.process_alive ? "" : "disabled");
-    const restartDisabled = materializerTargets.has(a.name) ? "" : stopDisabled;
+    const restartDisabled = materializerTargets.has(a.name) || materializerAgentTargets.has(a.name) ? "" : stopDisabled;
     const drainDisabled = a.registered && !a.dead ? "" : "disabled";
     const forgetDisabled = a.registered && a.dead ? "" : "disabled";
     const typeText = [a.runtime, a.edition, a.version].filter(Boolean).join(" / ") || '<span class="muted">—</span>';
@@ -939,8 +940,9 @@ function render(d) {
 }
 
 async function act(name, action) {
-  if (materializerTargets.has(name) && (action === "restart" || action === "drain")) {
-    return materializerAction(action, name);
+  if ((materializerTargets.has(name) || materializerAgentTargets.has(name)) &&
+      (action === "restart" || action === "drain")) {
+    return materializerAction(action, materializerAgentTargets.get(name) || name);
   }
   if ((action === "stop" || action === "restart") &&
       !confirm(`${action} ${name}?`)) return;
@@ -978,6 +980,7 @@ async function materializerAction(action, target) {
   try {
     const preview = await fetchJson("/_manager/api/materializers", {cache:"no-store"});
     materializerTargets = new Set(preview.targets || []);
+    materializerAgentTargets = new Map(Object.entries(preview.agent_targets || {}));
     if (!preview.targets.length) throw new Error("Materializer lifecycle control is not configured.");
     const description = `${action} ${target === "all" ? preview.targets.join(", ") : target}?\n` +
       `Configuration: ${preview.configuration_revision}\n` +
@@ -998,6 +1001,7 @@ async function loadMaterializerOperation() {
   try {
     const preview = await fetchJson("/_manager/api/materializers", {cache:"no-store"});
     materializerTargets = new Set(preview.targets || []);
+    materializerAgentTargets = new Map(Object.entries(preview.agent_targets || {}));
     showMaterializerOperation(preview.operation || {});
   } catch (error) {
     $("materializerStatus").textContent = `Materializer controls unavailable: ${error.message}`;

@@ -14,7 +14,7 @@ import httpx
 from fastapi import HTTPException
 
 from enterprise.control.contract import ControlCommand, Drain
-from enterprise.control.registry import Registry
+from enterprise.control.registry import AgentRecord, Registry
 from enterprise.control.supervisor import AgentSupervisor
 from fabric_shortcut_proxy import config
 from fabric_shortcut_proxy.configbuilder.revision import (
@@ -39,6 +39,7 @@ class ExternalMaterializers(Protocol):
     async def restart(self, name: str) -> None: ...
     async def ready(self, name: str) -> bool: ...
     async def identity(self, name: str) -> str: ...
+    async def address(self, name: str) -> str: ...
 
 
 def _encode(value: dict) -> bytes:
@@ -96,12 +97,33 @@ class MaterializerLifecycle:
             return await self.external.targets() if self.external is not None else []
         return [s.name for s in self.supervisors]
 
+    async def _record(self, name: str) -> AgentRecord | None:
+        if self.external is None:
+            return self.registry.get(name)
+        address = await self.external.address(name)
+        if not address:
+            return None
+        candidates = [
+            row["agent_id"] for row in self.registry.list_public()
+            if row["host"] == address and "materializer" in row.get("capabilities", [])
+        ]
+        if len(candidates) > 1:
+            raise RuntimeError("multiple materializers registered for the Kubernetes Pod address")
+        return self.registry.get(candidates[0]) if candidates else None
+
     async def preview(self) -> dict:
         with configuration_transaction():
             revision = configuration_revision()
             settings = config.effective_settings()
+        targets = await self.targets()
+        agent_targets = {}
+        for name in targets:
+            record = await self._record(name)
+            if record is not None:
+                agent_targets[record.agent_id] = name
         return {
-            "targets": await self.targets(),
+            "targets": targets,
+            "agent_targets": agent_targets,
             "configuration_revision": revision,
             "operation": self.status(),
             "snapshot_cohort_required": config.GENERATION_SOURCE_CONSISTENCY == "snapshot",
@@ -209,10 +231,11 @@ class MaterializerLifecycle:
 
     async def _execute(self, operation: dict) -> None:
         names = operation["targets"]
-        if operation["action"] == "drain" and any(
-            not self.registry.is_alive(name) for name in names
-        ):
-            raise RuntimeError("cannot drain unavailable materializers")
+        records = {name: await self._record(name) for name in names}
+        if operation["action"] == "drain":
+            for record in records.values():
+                if record is None or not self.registry.is_alive(record.agent_id):
+                    raise RuntimeError("cannot drain unavailable materializers")
         if config.GENERATION_SOURCE_CONSISTENCY == "snapshot":
             _, coordinator = self._read(COORDINATOR_KEY)
             # Followers must not join the old ACTIVE plan if they restart before shard zero.
@@ -221,8 +244,7 @@ class MaterializerLifecycle:
                 "operation_id": operation["id"],
             }))
         old_leases = {
-            name: rec.lease_id if (rec := self.registry.get(name)) is not None else None
-            for name in names
+            name: rec.lease_id if rec is not None else None for name, rec in records.items()
         }
         if operation["action"] == "apply_configuration" and not self.external:
             settings = config.effective_settings()
@@ -246,9 +268,9 @@ class MaterializerLifecycle:
         self._save(operation, status="draining")
         pending = set()
         for name in names:
-            rec = self.registry.get(name)
-            if rec is not None and self.registry.is_alive(name):
-                self.registry.queue_command(name, ControlCommand(kind="drain", drain=Drain()))
+            rec = records[name]
+            if rec is not None and self.registry.is_alive(rec.agent_id):
+                self.registry.queue_command(rec.agent_id, ControlCommand(kind="drain", drain=Drain()))
                 pending.add(name)
             elif operation["action"] == "drain":
                 raise RuntimeError(f"cannot drain unavailable materializer {name}")
@@ -256,7 +278,7 @@ class MaterializerLifecycle:
         # A changed lease means the graceful exit and replacement already happened.
         while pending:
             for name in list(pending):
-                rec = self.registry.get(name)
+                rec = await self._record(name)
                 if rec is not None and (
                     rec.lease_id != old_leases[name]
                     or (not rec.commands and rec.health.inflight == 0)
@@ -281,10 +303,10 @@ class MaterializerLifecycle:
         while len(operation["completed"]) < len(names):
             completed = []
             for name in names:
-                rec = self.registry.get(name)
+                rec = await self._record(name)
                 if rec is None or rec.lease_id == old_leases[name] or rec.draining:
                     continue
-                if not self.registry.is_alive(name):
+                if not self.registry.is_alive(rec.agent_id):
                     continue
                 if self.external:
                     ready = await self.external.ready(name)

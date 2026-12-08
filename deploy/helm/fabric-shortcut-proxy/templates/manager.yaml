@@ -112,6 +112,8 @@ spec:
                 name: {{ .Values.manager.operatorSecretName }}
                 optional: true
           env:
+            - name: FORWARDED_ALLOW_IPS
+              value: {{ .Values.manager.forwardedAllowIps | quote }}
             {{- if .Values.manager.materializerLifecycle.enabled }}
             - name: FSP_MATERIALIZER_LIFECYCLE_ENABLED
               value: "1"

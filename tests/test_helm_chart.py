@@ -130,9 +130,10 @@ def test_materializer_lifecycle_preserves_workload_identity_and_pull_secrets() -
     ("manager.enabled=false", "manager.enabled=true"),
     ("workloadIdentity.serviceAccountName=fsp-manager-lifecycle,workloadIdentity.enabled=true,workloadIdentity.clientId=test",
      "dedicated manager ServiceAccount"),
-    ("materializer.replicas=0", "materializer.replicas: Must be greater than or equal to 1"),
+    ("materializer.replicas=0", r"replicas.*(?:Must be greater than or equal to 1|minimum: got 0, want 1)"),
     ("materializer.replicas=1001", "replicas between 1 and 1000"),
-    ("manager.materializerLifecycle.timeoutSeconds=0", "timeoutSeconds: Must be greater than or equal to 1"),
+    ("manager.materializerLifecycle.timeoutSeconds=0",
+     r"timeoutSeconds.*(?:Must be greater than or equal to 1|minimum: got 0, want 1)"),
 ])
 def test_materializer_lifecycle_rejects_unsafe_configuration(setting: str, message: str) -> None:
     result = _helm(
@@ -144,11 +145,20 @@ def test_materializer_lifecycle_rejects_unsafe_configuration(setting: str, messa
         expect_success=False,
     )
     assert result.returncode != 0
-    assert message in result.stderr
+    assert re.search(message, result.stderr)
 
 
 def test_chart_lints_with_enterprise_example() -> None:
     _helm("lint", str(CHART), "-f", str(EXAMPLE_VALUES))
+
+
+@pytest.mark.parametrize("trusted_proxies", ["127.0.0.1", "10.244.0.0/16"])
+def test_manager_renders_trusted_proxy_configuration(trusted_proxies: str) -> None:
+    rendered = _render("--set-string", f"manager.forwardedAllowIps={trusted_proxies}")
+    assert len(re.findall(r"^\s+- name: FORWARDED_ALLOW_IPS$", rendered, re.MULTILINE)) == 1
+    assert re.search(
+        rf'name: FORWARDED_ALLOW_IPS\s+value: "{re.escape(trusted_proxies)}"', rendered,
+    )
 
 
 def test_manager_binds_operator_artifact_profile() -> None:

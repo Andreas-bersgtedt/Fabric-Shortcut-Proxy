@@ -3,6 +3,11 @@ so audit logs the real client IP behind an external load balancer."""
 from __future__ import annotations
 
 import os
+import runpy
+import sys
+from types import ModuleType, SimpleNamespace
+
+import uvicorn
 
 os.environ.setdefault("DB_URL", "sqlite+aiosqlite:///:memory:")
 os.environ.setdefault("S3_BUCKET", "test-bucket")
@@ -27,3 +32,26 @@ def test_uvicorn_kwargs_merges_tls():
 def test_forwarded_allow_ips_default_is_loopback():
     # Default must not widen trust; loopback keeps current behavior.
     assert isinstance(config.FORWARDED_ALLOW_IPS, str)
+
+
+def test_manager_honors_configured_proxy_trust(monkeypatch):
+    from fabric_shortcut_proxy.security import credential_store, keyvault
+
+    monkeypatch.setattr(credential_store, "hydrate_environment", lambda: None)
+    monkeypatch.setattr(keyvault, "hydrate_from_keyvault", lambda: None)
+    monkeypatch.setattr(config, "FORWARDED_ALLOW_IPS", "10.244.0.0/16")
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", "127.0.0.1")
+    monkeypatch.setattr(config, "TLS_CERT_FILE", "")
+    manager_app = ModuleType("enterprise.control.manager_app")
+    manager_app.app = SimpleNamespace(state=SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "enterprise.control.manager_app", manager_app)
+    servers = []
+
+    def server(settings):
+        servers.append(settings)
+        return SimpleNamespace(run=lambda: None)
+
+    monkeypatch.setattr(uvicorn, "Server", server)
+    runpy.run_module("enterprise.manager", run_name="__main__")
+    assert servers[0].proxy_headers is True
+    assert servers[0].forwarded_allow_ips == "10.244.0.0/16"

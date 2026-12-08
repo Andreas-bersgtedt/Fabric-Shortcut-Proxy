@@ -138,6 +138,7 @@ storage:
 manager:
   enabled: true
   replicas: 1
+  forwardedAllowIps: "127.0.0.1"
   materializerLifecycle:
     enabled: false
     timeoutSeconds: 600

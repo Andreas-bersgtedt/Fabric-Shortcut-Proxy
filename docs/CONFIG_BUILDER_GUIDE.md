@@ -122,8 +122,11 @@ returned by the connections write. Both routes return
 `{"ok":true,"settings":{"connections":[...],"tables":[...]},"applied_live":[],
 "restart_required":["connections"]}` (or `["tables"]`), with a new ETag.
 The response includes persisted readback, checked against the requested state.
-There is no live source/table apply. Restart the Manager/Agents after completing
-the sequence. The two requests are not one rollback-atomic operation.
+There is no in-place source/table apply. After completing the sequence, a System
+Administrator can use **System > Open materializer controls > Apply saved
+configuration** to restart the materializer cohort and track readiness. Restart
+the Manager too when changing its own settings. The two writes are not one
+rollback-atomic operation.
 
 Missing `If-Match` returns 428. A stale or non-exact value returns the existing
 409 `stale_revision` Problem Details response without changing configuration or
@@ -442,6 +445,16 @@ A restart is required for structural settings such as listener ports, source URL
 TLS files, Agent count, materialization mode, and Manager authentication. Cache,
 split, and selected observability settings can be live, but confirm their status
 in the saved response before relying on them.
+
+For materializer changes, follow **Open materializer controls** to the Manager.
+Drain finishes accepted work and gracefully recycles; Restart also recovers
+stopped workers; Apply saved configuration restarts the full cohort. Your
+System Administrator session is sufficient without the legacy admin token.
+Confirm the target names, revision, saved restart-bound settings, and environment
+overrides before proceeding. Watch progress until it succeeds or reports a
+failure; accepting a command is not completion. AKS requires the lifecycle
+Helm opt-in described in [the Manager guide](MANAGER_GUIDE.md#aks-lifecycle-opt-in).
+Changing environment or Helm overrides still requires deployment changes.
 
 ## 8. Verify after changes
 

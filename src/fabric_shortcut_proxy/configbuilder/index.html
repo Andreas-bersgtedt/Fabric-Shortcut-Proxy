@@ -998,6 +998,13 @@
       <span class="status" id="scaleStatus" style="display:inline; margin-left:8px;"></span>
     </div>
 
+    <div data-requires-permission="system.admin" style="margin:12px 0; padding:10px 12px; border:1px solid var(--line); border-radius:8px;">
+      <b>Materializer configuration and lifecycle</b>
+      <div class="hint">After saving table, masking, tokenization, or source changes, use the Manager's materializer controls to drain, restart, or apply saved configuration. Your System Administrator session is sufficient; no legacy admin token is needed. The controls show target confirmation, configuration revision, progress, and failures.</div>
+      <div class="hint">Drain waits for current materialization work and gracefully recycles. Applying configuration restarts the full cohort. Environment and Helm overrides require a deployment change; restarting workers cannot change them. Manager-only settings still require the Manager restart below.</div>
+      <a class="btn primary" href="/_manager#materializers" style="display:inline-block; margin-top:8px;">Open materializer controls</a>
+    </div>
+
     <div id="managerRestartPanel" style="margin:12px 0; padding:10px 12px; border:1px solid var(--line); border-radius:8px;">
       <b>Manager restart</b>
       <div class="hint" id="managerRestartHint">Restart the Manager after saving settings that require a restart. Re-enter the current admin password to continue.</div>

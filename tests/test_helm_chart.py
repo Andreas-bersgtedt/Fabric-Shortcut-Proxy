@@ -69,6 +69,84 @@ def _network_policy_names(rendered: str) -> set[str]:
     )
 
 
+def test_materializer_lifecycle_is_disabled_by_default() -> None:
+    rendered = _render()
+    assert "fsp-manager-lifecycle" not in rendered
+    assert "FSP_MATERIALIZER_LIFECYCLE_ENABLED" not in rendered
+    assert "kind: Role\n" not in rendered
+
+
+def test_materializer_lifecycle_scopes_rbac_to_fixed_names_and_manager_account() -> None:
+    rendered = _render(
+        "--set", "manager.materializerLifecycle.enabled=true",
+        "--set-string", "materializer.credentialStoreEnabled=1",
+        "--set", "materializer.replicas=2",
+        "--set", "namespace.name=lifecycle-workers",
+    )
+    role = rendered.split("kind: Role\n", 1)[1].split("---", 1)[0]
+    assert 'resourceNames: ["fsp-materializer"]' in role
+    assert 'verbs: ["get"]' in role
+    assert 'verbs: ["get", "delete"]' in role
+    assert '- "fsp-materializer-0"' in role
+    assert '- "fsp-materializer-1"' in role
+    assert "fsp-materializer-2" not in role
+    assert '["list"]' not in role
+    assert "*" not in role
+    binding = rendered.split("kind: RoleBinding\n", 1)[1].split("---", 1)[0]
+    assert "name: fsp-manager-lifecycle" in binding
+    assert "namespace: lifecycle-workers" in binding
+    manager = next(
+        document for document in rendered.split("---")
+        if "kind: Deployment\n" in document and "\n  name: fsp-manager\n" in document
+    )
+    assert "serviceAccountName: fsp-manager-lifecycle" in manager
+    assert 'name: FSP_MATERIALIZER_LIFECYCLE_ENABLED\n              value: "1"' in manager
+    assert 'name: FSP_MATERIALIZER_NAMESPACE\n              value: "lifecycle-workers"' in manager
+    assert 'name: FSP_MATERIALIZER_STATEFULSET\n              value: "fsp-materializer"' in manager
+    assert 'name: FSP_MATERIALIZER_LIFECYCLE_TIMEOUT_SECONDS\n              value: "600"' in manager
+    materializer = rendered.split("kind: StatefulSet\n", 1)[1].split("---", 1)[0]
+    assert "serviceAccountName: default" in materializer
+
+
+def test_materializer_lifecycle_preserves_workload_identity_and_pull_secrets() -> None:
+    rendered = _render(
+        "--set", "manager.materializerLifecycle.enabled=true",
+        "--set-string", "materializer.credentialStoreEnabled=1",
+        "--set", "workloadIdentity.enabled=true",
+        "--set", "workloadIdentity.clientId=manager-cloud-identity",
+        "--set", "images.pullSecrets[0]=registry-auth",
+    )
+    account = rendered.split("name: fsp-manager-lifecycle", 1)[1].split("---", 1)[0]
+    assert 'azure.workload.identity/client-id: "manager-cloud-identity"' in account
+    assert 'imagePullSecrets:\n  - name: "registry-auth"' in account
+    materializer = rendered.split("kind: StatefulSet\n", 1)[1].split("---", 1)[0]
+    assert "serviceAccountName: fsp-workload" in materializer
+
+
+@pytest.mark.parametrize(("setting", "message"), [
+    ("materializer.credentialStoreEnabled=0", "credentialStoreEnabled=1"),
+    ("materializer.autoscaling.enabled=true", "fixed replica count"),
+    ("materializer.enabled=false", "materializer.enabled=true"),
+    ("manager.enabled=false", "manager.enabled=true"),
+    ("workloadIdentity.serviceAccountName=fsp-manager-lifecycle,workloadIdentity.enabled=true,workloadIdentity.clientId=test",
+     "dedicated manager ServiceAccount"),
+    ("materializer.replicas=0", "materializer.replicas: Must be greater than or equal to 1"),
+    ("materializer.replicas=1001", "replicas between 1 and 1000"),
+    ("manager.materializerLifecycle.timeoutSeconds=0", "timeoutSeconds: Must be greater than or equal to 1"),
+])
+def test_materializer_lifecycle_rejects_unsafe_configuration(setting: str, message: str) -> None:
+    result = _helm(
+        "template", "fsp", str(CHART),
+        "--set", "manager.materializerLifecycle.enabled=true",
+        "--set", "materializer.credentialStoreEnabled=1",
+        "--set", "fsp.materializeMode=lazy",
+        "--set", setting,
+        expect_success=False,
+    )
+    assert result.returncode != 0
+    assert message in result.stderr
+
+
 def test_chart_lints_with_enterprise_example() -> None:
     _helm("lint", str(CHART), "-f", str(EXAMPLE_VALUES))
 

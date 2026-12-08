@@ -146,7 +146,38 @@ writes these non-secret values to `config.system.json`; matching `FSP_OIDC_*`
 environment variables take precedence. See [SECURITY.md](SECURITY.md#external-oidc-identity-provider)
 for Entra examples and TLS requirements.
 
-### 1.3 Configure audited re-identification
+### 1.3 Materializer drain, restart, and saved configuration
+
+On an Enterprise Manager with `ENABLE_ADMIN_UI=1`, **Operational > System >
+Open materializer controls** opens the tracked lifecycle controls. A local,
+OIDC, or Entra System Administrator session authorizes operations without a
+second `ADMIN_TOKEN`. See [Manager guide, section 4](MANAGER_GUIDE.md#4-control-agents-safely)
+for confirmation, status, failure recovery, and API details.
+
+| Deployment setting | Default | Meaning |
+| --- | --- | --- |
+| `FSP_MATERIALIZER_LIFECYCLE_ENABLED` | disabled | Exact value `1` enables constrained in-cluster Kubernetes materializer control; not needed for local supervisors |
+| `FSP_MATERIALIZER_NAMESPACE` | unset | Fixed Kubernetes namespace, set by the Helm release; never selected by an API caller |
+| `FSP_MATERIALIZER_STATEFULSET` | unset | Fixed materializer StatefulSet name, set by Helm |
+| `FSP_MATERIALIZER_LIFECYCLE_TIMEOUT_SECONDS` | `600` | Whole-operation timeout, including drain, restart, readiness, and re-registration |
+| `manager.materializerLifecycle.enabled` | `false` | Helm opt-in; creates a dedicated Manager service account and exact-name namespaced lifecycle RBAC |
+| `manager.materializerLifecycle.timeoutSeconds` | `600` | Helm value for the whole-operation timeout |
+| `materializer.credentialStoreEnabled` | `"0"` | Must be `"1"` with the Helm lifecycle opt-in so saved credential/key references remain resolvable by workers |
+
+These are deployment controls, not settings editable by a browser caller.
+The Helm opt-in rejects autoscaling. Its dedicated service account needs its own
+external workload-identity federation/IAM binding, and NetworkPolicies must allow
+Kubernetes API egress. Install those before enabling it.
+
+**Apply saved configuration** restarts the entire materializer cohort. Snapshot
+followers wait for a new generation fence instead of attaching to the old table
+plan. The prospective effective-settings view retains environment precedence;
+it is not a report of every worker's active settings. Changing pod environment,
+replica layout, artifact-store location, or Manager-only settings still requires
+a deployment change or Manager restart. The active published snapshot and saved
+secrets/configuration are not deleted by an operation.
+
+### 1.4 Configure audited re-identification
 
 The Config Builder **Operational > System configuration > Optional modules** panel
 contains the `reidentification` selector. Select it in the desired profile, set

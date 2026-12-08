@@ -60,17 +60,102 @@ Agent:
 | --- | --- | --- |
 | Start | A supervised Agent is stopped | Starts the configured Agent process |
 | Stop | Planned maintenance or diagnostics | Stops the Agent; the Manager no longer serves its data-plane port |
-| Restart | Apply an Agent-only change or clear a transient failure | Stops and starts the Agent process |
-| Drain | Remove an Agent from traffic before maintenance | Returns `503` from its readiness endpoint, waits `AGENT_DRAIN_GRACE_SECONDS`, then exits |
+| Restart | Clear a materializer failure or recover a stopped worker | Drains available workers, recycles processes or configured AKS pods, and waits for readiness and fresh registration |
+| Drain | Finish current materialization before a graceful recycle | Stops new assignments, returns `503` from readiness, finishes accepted materialization tasks, then allows the request-drain grace interval before recycling |
 | Forget | Remove a dead external registration | Available only when the Agent no longer has a live heartbeat |
 
-Use **Rolling restart (one at a time)** for a fleet. The Manager waits up to
-`ROLLING_RESTART_HEALTH_TIMEOUT` seconds for each Agent to become ready before
-moving to the next. Do not use **Shutdown Manager + all Agents** as a routine
-configuration apply; it stops every supervised process.
+Use **Apply saved configuration** after saving source, table, column-policy, or
+tokenization changes. This restarts the complete materializer cohort rather than
+restarting StatefulSet ordinals in descending order. In snapshot mode, a durable
+minimum-generation fence prevents followers from joining the previous table plan,
+even when followers restart before shard zero. Individual operations remain available
+outside multi-worker snapshot mode; otherwise select the complete cohort.
 
-Mutating Manager actions require the configured Manager credential and may also
-require the `ADMIN_TOKEN` or a user with the matching function permission.
+The confirmation shows exact targets, a configuration revision, saved restart-bound
+settings, and environment overrides. The saved-settings list is not a diff against
+every worker's active configuration. **System** shows prospective effective values
+and their source. Environment values win over saved JSON; changing a Secret,
+ConfigMap, listener, shard count, artifact-store location, or other deployment-owned
+setting requires the corresponding deployment or Manager change. Worker restarts
+cannot change a pod's environment. Do not use **Shutdown Manager + all Agents** as
+a routine configuration apply.
+
+A signed-in local, OIDC, or Entra user with `system.admin` needs no `ADMIN_TOKEN`.
+Non-administrators cannot run operations. Session mutations require the same origin;
+the operations API also requires a non-simple `X-FSP-Operation` header. The legacy
+`X-Admin-Token` header remains an explicit break-glass option for scripts when the
+deployment's outer operator authentication also permits the request. Do not put
+tokens in browser URLs. The older per-Agent restart/drain and rolling-restart APIs
+return 409 for managed materializers; use the tracked operations API instead.
+
+Progress distinguishes queued, draining, restarting, waiting-ready, succeeded,
+failed, and interrupted operations. Success requires fresh process/container
+identity, registration, and readiness, not just command submission. Missing drain
+acknowledgements or ongoing work cause a timeout without force-killing that work.
+Recovering stopped workers does not require a live registration. Changing saved
+configuration during an operation prevents it being reported as successfully applied.
+
+Only one materializer operation can hold the artifact-store CAS lock. The current
+record survives Manager restarts; an interrupted Manager's unfinished operation
+blocks a retry until its deadline expires. Inspect readiness before retrying.
+Actor, scope, configuration revision, timestamps, and outcome are retained under
+`.fsp/admin-operations/` in the artifact store and emitted to structured logs
+(also to the standard audit sink when enabled). Operations never delete saved
+configuration, credential files, selected modules, PVCs, or `CURRENT`; separate
+serving agents retain the last published image until a replacement is published.
+A local deployment serving through the materializer processes has a maintenance
+window while the whole cohort is restarting.
+
+### AKS lifecycle opt-in
+
+Set these Helm values for portal-controlled materializer operations:
+
+```yaml
+manager:
+  materializerLifecycle:
+    enabled: true
+    timeoutSeconds: 600
+materializer:
+  credentialStoreEnabled: "1"
+```
+
+The chart creates a dedicated Manager lifecycle service account, a namespaced
+Role, and a RoleBinding. Permissions are limited to reading the named materializer
+StatefulSet and reading/deleting its enumerated pods. There is no pod listing,
+exec, deployment patching, secret access, or cluster-wide role. UID ownership
+checks and delete preconditions prevent operations on unrelated or replaced pods.
+Autoscaling is rejected with this opt-in: change replicas through Helm so the
+exact pod-name permissions remain synchronized.
+
+The dedicated account is named `<release>-manager-lifecycle`. If using Azure
+Workload Identity or GKE Workload Identity, create the matching federated/IAM
+binding for this account before enabling it; copying annotations does not create
+external identity bindings. Restrictive NetworkPolicies must permit Manager
+egress to the Kubernetes API. Workers still need access to their source credentials
+and tokenization keys; the read-only credential-store mount is not replaced or
+weakened by lifecycle controls.
+
+Without this opt-in, externally supervised lifecycle controls report unavailable.
+No arbitrary workload, namespace, or shell command can be supplied from the UI.
+
+### Operations API
+
+1. `GET /_manager/api/materializers` returns targets, the current operation,
+   configuration revision, and restart/override information.
+2. `POST /_manager/api/materializers/operations` starts an operation with 202:
+
+   ```json
+   {"action":"apply_configuration","target":"all","configuration_revision":"\"<revision>\""}
+   ```
+
+   Send `Content-Type: application/json` and
+   `X-FSP-Operation: materializer-lifecycle` with normal operator authentication.
+   Actions are `drain`, `restart`, and `apply_configuration`; a single target must
+   exactly match a name from the preview. Configuration application requires `all`.
+3. `GET /_manager/api/materializers/operation` reconnects to durable progress.
+
+A stale revision or conflicting operation returns 409. An accepted operation can
+later fail; poll status and inspect the operation ID in Manager logs.
 
 ## 5. Choose supervision and gateway modes
 

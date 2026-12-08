@@ -70,7 +70,7 @@ class Gateway:
         dead = set(self._registry.dead_agents())
         out: list[tuple[str, int]] = []
         for a in self._registry.list_public():
-            if a["agent_id"] in dead:
+            if a["agent_id"] in dead or a.get("draining"):
                 continue
             out.append((_dial_host(a["host"]), int(a["port"])))
         return out

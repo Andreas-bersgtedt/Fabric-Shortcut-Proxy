@@ -138,6 +138,9 @@ storage:
 manager:
   enabled: true
   replicas: 1
+  materializerLifecycle:
+    enabled: false
+    timeoutSeconds: 600
   agentPlacementConfig: {}
   policyBundle:
     enabled: false

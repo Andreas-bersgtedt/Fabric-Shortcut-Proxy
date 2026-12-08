@@ -93,6 +93,8 @@ class AgentLink:
         self._running = False
         self._task: asyncio.Task | None = None
         self._materialize_tasks: dict[str, asyncio.Task] = {}
+        self._draining = False
+        self._drain_task: asyncio.Task | None = None
         self._completed_materialize_deliveries: set[tuple[str, int, str]] = set()
 
     async def start(self) -> None:
@@ -117,6 +119,12 @@ class AgentLink:
                 *self._materialize_tasks.values(), return_exceptions=True
             )
         self._materialize_tasks.clear()
+        if self._drain_task is not None:
+            self._drain_task.cancel()
+            try:
+                await self._drain_task
+            except asyncio.CancelledError:
+                pass
         try:
             await self._client.aclose()
         except Exception:
@@ -218,15 +226,18 @@ class AgentLink:
 
     async def _handle_command(self, cmd) -> None:
         if cmd.kind == "drain":
+            if self._draining:
+                return
+            self._draining = True
+            from fabric_shortcut_proxy.runtime.drain import set_draining
+            set_draining(True)
             log.info("agent_drain_requested", agent_id=self.agent_id)
-            if self._on_drain is not None:
-                try:
-                    self._on_drain()
-                except Exception:
-                    log.exception("agent_drain_handler_error")
-            for task in self._materialize_tasks.values():
-                task.cancel()
+            self._drain_task = asyncio.create_task(self._finish_drain(), name="agent-drain")
         elif cmd.kind == "materialize" and cmd.materialize is not None:
+            if self._draining:
+                log.warning("materialize_command_rejected_draining", agent_id=self.agent_id,
+                            task_id=cmd.materialize.task_id)
+                return
             task_id = cmd.materialize.task_id
             if not task_id:
                 log.warning("materialize_command_missing_task_id")
@@ -248,3 +259,18 @@ class AgentLink:
             )
         else:
             log.debug("agent_command_ignored", agent_id=self.agent_id, kind=cmd.kind)
+
+    async def _finish_drain(self) -> None:
+        try:
+            if self._materialize_tasks:
+                results = await asyncio.gather(
+                    *list(self._materialize_tasks.values()), return_exceptions=True,
+                )
+                for result in results:
+                    if isinstance(result, BaseException):
+                        log.error("drain_materialization_failed", agent_id=self.agent_id,
+                                  error_type=type(result).__name__)
+            if self._on_drain is not None:
+                self._on_drain()
+        except Exception:
+            log.exception("agent_drain_handler_error", agent_id=self.agent_id)

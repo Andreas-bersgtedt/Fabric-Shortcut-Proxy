@@ -20,6 +20,7 @@ reads stay open. The whole router is gated behind ``ENABLE_ADMIN_UI`` and mounte
 from __future__ import annotations
 
 import asyncio
+import hmac
 from importlib.metadata import PackageNotFoundError, version as package_version
 import time
 
@@ -30,6 +31,7 @@ from fabric_shortcut_proxy import config
 from enterprise.control.contract import ControlCommand, Drain
 from enterprise.control.registry import Registry
 from enterprise.control.supervisor import AgentSupervisor
+from enterprise.control.lifecycle import MaterializerLifecycle
 from fabric_shortcut_proxy.observability.logging import get_logger
 
 log = get_logger(__name__)
@@ -165,6 +167,7 @@ def create_admin_router(
     shutdown=None,
     leadership_check=None,
     rolling_event=None,
+    lifecycle: MaterializerLifecycle | None = None,
 ) -> APIRouter:
     """Build the ``/_manager`` console + admin‑API router."""
     router = APIRouter()
@@ -178,11 +181,43 @@ def create_admin_router(
         return None
 
     def _check_token(request: Request) -> None:
-        if not token_required:
+        from fabric_shortcut_proxy.security.authorization import (
+          authenticate_request,
+          bearer_token,
+        )
+        from fabric_shortcut_proxy.security.authorization_middleware import (
+          authorization_enforced,
+        )
+
+        user = getattr(request.state, "user", None)
+        if user is None:
+            user = authenticate_request(
+                "", request.cookies.get("fsp_session", ""),
+                bearer_token(request.headers.get("authorization", "")),
+            )
+        if user is not None:
+            if not user.can("system.admin"):
+                raise HTTPException(403, "system administrator permission required")
+            origin = request.headers.get("origin")
+            if (
+                request.headers.get("sec-fetch-site") == "cross-site"
+                or (origin and origin.rstrip("/") != str(request.base_url).rstrip("/"))
+            ):
+                raise HTTPException(403, "same-origin operator request required")
+            request.state.user = user
+            if lifecycle is not None:
+                lifecycle.ensure_idle()
             return
         supplied = request.headers.get("x-admin-token") or request.query_params.get("token") or ""
-        if supplied != token:
-            raise HTTPException(status_code=401, detail="admin token required")
+        if token_required and hmac.compare_digest(supplied, token):
+            if lifecycle is not None:
+                lifecycle.ensure_idle()
+            return
+        if authorization_enforced(request.url.path):
+            raise HTTPException(401, "administrator authentication required")
+        if not token_required:
+            return
+        raise HTTPException(status_code=401, detail="admin token required")
 
     def _check_leader() -> None:
         if leadership_check is None:
@@ -199,6 +234,42 @@ def create_admin_router(
     async def _respawn(sup: AgentSupervisor) -> None:
         await sup.stop()
         await sup.start()
+
+    @router.get("/_manager/api/materializers")
+    async def materializers() -> dict:
+        if lifecycle is None:
+            raise HTTPException(409, "materializer lifecycle control is unavailable")
+        return await lifecycle.preview()
+
+    @router.get("/_manager/api/materializers/operation")
+    async def materializer_operation() -> dict:
+        if lifecycle is None:
+            raise HTTPException(409, "materializer lifecycle control is unavailable")
+        return lifecycle.status()
+
+    @router.post("/_manager/api/materializers/operations", status_code=202)
+    async def operate_materializers(request: Request) -> dict:
+        _check_token(request)
+        _check_leader()
+        if lifecycle is None:
+            raise HTTPException(409, "materializer lifecycle control is unavailable")
+        user = getattr(request.state, "user", None)
+        if user is None and not token_required:
+            raise HTTPException(401, "administrator authentication required")
+        if request.headers.get("x-fsp-operation") != "materializer-lifecycle":
+            raise HTTPException(400, "X-FSP-Operation: materializer-lifecycle is required")
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            raise HTTPException(400, "JSON operation body required") from exc
+        if not isinstance(body, dict) or not all(
+            isinstance(body.get(key), str) for key in ("action", "target", "configuration_revision")
+        ):
+            raise HTTPException(400, "action, target and configuration_revision strings are required")
+        return await lifecycle.start(
+            body["action"], body["target"], body["configuration_revision"],
+            user.user_id if user is not None else "admin-token",
+        )
 
     @router.get("/_manager", response_class=HTMLResponse)
     async def manager_page() -> str:
@@ -281,6 +352,8 @@ def create_admin_router(
         action = action.lower()
         if action not in _ACTIONS:
             raise HTTPException(status_code=400, detail=f"unknown action {action!r}; expected one of {_ACTIONS}")
+        if lifecycle is not None and action in {"drain", "restart"} and name in await lifecycle.targets():
+            raise HTTPException(409, "use the materializer operations API to review and track this action")
         if config.MANAGER_SUPERVISION_MODE == "external" and action != "drain":
             raise HTTPException(
                 status_code=409,
@@ -332,6 +405,8 @@ def create_admin_router(
     async def rolling_restart_action(request: Request) -> dict:
         _check_token(request)
         _check_leader()
+        if lifecycle is not None:
+            raise HTTPException(409, "use materializer operations to restart the complete cohort")
         if config.MANAGER_SUPERVISION_MODE == "external":
             raise HTTPException(
                 status_code=409,
@@ -532,9 +607,15 @@ _ADMIN_HTML = r"""<!doctype html>
     <p id="msg"></p>
     <div style="margin:0 0 12px">
       <div id="lifecycleActions">
-        <button onclick="rollingRestart()">Rolling restart (one at a time)</button>
+        <button onclick="materializerAction('restart','all')">Restart materializers</button>
+        <button onclick="materializerAction('drain','all')">Drain materializers</button>
+        <button onclick="materializerAction('apply_configuration','all')">Apply saved configuration</button>
         <button class="stop" onclick="shutdownManager()">Shutdown Manager + all Agents</button>
       </div>
+      <p class="muted" id="materializers">Drain gracefully recycles after current work finishes.
+        Restart can recover stopped workers. Apply saved configuration restarts the full cohort.
+        Environment or Helm overrides need a deployment change; Manager settings need a Manager restart.</p>
+      <pre id="materializerStatus" role="status" style="white-space:pre-wrap"></pre>
     </div>
     <div style="margin:0 0 12px">
       <label><input type="checkbox" id="showMemoryTrends" onchange="toggleMemoryTrends()"/> Show memory trends</label>
@@ -638,6 +719,9 @@ _ADMIN_HTML = r"""<!doctype html>
 <script>
 const $ = (id) => document.getElementById(id);
 let tokenRequired = false;
+let sessionAuthenticated = false;
+let materializerTargets = new Set();
+let materializerPoll = null;
 let monitorTimer = null;
 let fleetTimer = null;
 let managerPermissions = new Set();
@@ -704,15 +788,16 @@ window.fetch = async function(input, init = {}) {
 async function fetchJson(input, init = {}) {
   const response = await fetch(input, init);
   const contentType = response.headers.get("content-type") || "";
+  const isJson = contentType.includes("application/json") || contentType.includes("+json");
   if (!response.ok) {
     let detail = "";
-    if (contentType.includes("application/json")) {
+    if (isJson) {
       const body = await response.json().catch(() => ({}));
       detail = body.error || body.detail || "";
     }
     throw new Error(`HTTP ${response.status}${detail ? ": " + detail : ""}`);
   }
-  if (!contentType.includes("application/json")) {
+  if (!isJson) {
     throw new Error(`HTTP ${response.status}: expected JSON but received ${contentType || "unknown content type"}`);
   }
   return response.json();
@@ -729,6 +814,7 @@ async function loadManagerAuthorization() {
     const data = await response.json();
     managerAuthzEnforced = data.enforced === true;
     managerPermissions = new Set(data.permissions || []);
+    sessionAuthenticated = !!data.user;
     const lifecycle = document.getElementById("lifecycleActions");
     if (lifecycle) lifecycle.style.display = can("system.admin") ? "" : "none";
     $("sessionIdentity").textContent = data.user?.display_name || data.user?.user_id || "Signed in";
@@ -792,7 +878,7 @@ function stateCell(a) {
 
 function render(d) {
   tokenRequired = !!d.admin_token_required;
-  $("toklabel").style.display = tokenRequired ? "" : "none";
+  $("toklabel").style.display = tokenRequired && !sessionAuthenticated ? "" : "none";
   const ready = $("ready");
   ready.textContent = d.ready ? "READY" : "NOT READY";
   ready.className = "pill " + (d.ready ? "ok" : "bad");
@@ -826,6 +912,7 @@ function render(d) {
     const lifecycleDisabled = !a.supervised ? "disabled" : "";
     const startDisabled = lifecycleDisabled || (a.process_alive && !a.crash_looped ? "disabled" : "");
     const stopDisabled = lifecycleDisabled || (a.process_alive ? "" : "disabled");
+    const restartDisabled = materializerTargets.has(a.name) ? "" : stopDisabled;
     const drainDisabled = a.registered && !a.dead ? "" : "disabled";
     const forgetDisabled = a.registered && a.dead ? "" : "disabled";
     const typeText = [a.runtime, a.edition, a.version].filter(Boolean).join(" / ") || '<span class="muted">—</span>';
@@ -844,7 +931,7 @@ function render(d) {
       <td>
         ${can("system.admin") ? `<button ${startDisabled} onclick="act('${a.name}','start')">Start</button>
         <button class="stop" ${stopDisabled} onclick="act('${a.name}','stop')">Stop</button>
-        <button ${stopDisabled} onclick="act('${a.name}','restart')">Restart</button>
+        <button ${restartDisabled} onclick="act('${a.name}','restart')">Restart</button>
         <button ${drainDisabled} onclick="act('${a.name}','drain')">Drain</button>
         <button ${forgetDisabled} onclick="forgetAgent('${a.name}')">Forget</button>` : '<span class="muted">Read-only</span>'}
       </td></tr>`;
@@ -852,6 +939,9 @@ function render(d) {
 }
 
 async function act(name, action) {
+  if (materializerTargets.has(name) && (action === "restart" || action === "drain")) {
+    return materializerAction(action, name);
+  }
   if ((action === "stop" || action === "restart") &&
       !confirm(`${action} ${name}?`)) return;
   msg(`${action} ${name}…`);
@@ -862,6 +952,56 @@ async function act(name, action) {
     else { msg(d.note || `${action} ${name}: ok`, "good"); }
   } catch (e) { msg(`${action} ${name} error: ${e}`, "err"); }
   setTimeout(refresh, 400);
+}
+
+function showMaterializerOperation(operation) {
+  if (!operation.id) return;
+  $("materializerStatus").textContent =
+    `${operation.action} ${operation.target}: ${operation.status}\n` +
+    `Ready: ${(operation.completed || []).join(", ") || "none"}\n` +
+    `Operation: ${operation.id}\nConfiguration: ${operation.configuration_revision}` +
+    (operation.error ? `\n${operation.error}` : "");
+  const active = ["queued", "draining", "restarting", "waiting_ready"].includes(operation.status);
+  if (active && !materializerPoll) {
+    materializerPoll = setTimeout(async () => {
+      materializerPoll = null;
+      try {
+        showMaterializerOperation(await fetchJson("/_manager/api/materializers/operation", {cache:"no-store"}));
+      } catch (error) {
+        $("materializerStatus").textContent = `Operation status unavailable: ${error.message}. Refresh to reconnect.`;
+      }
+    }, 1000);
+  }
+}
+
+async function materializerAction(action, target) {
+  try {
+    const preview = await fetchJson("/_manager/api/materializers", {cache:"no-store"});
+    materializerTargets = new Set(preview.targets || []);
+    if (!preview.targets.length) throw new Error("Materializer lifecycle control is not configured.");
+    const description = `${action} ${target === "all" ? preview.targets.join(", ") : target}?\n` +
+      `Configuration: ${preview.configuration_revision}\n` +
+      `Saved restart-bound settings: ${preview.restart_required.join(", ") || "none"}\n` +
+      `Environment overrides (restart cannot change these): ${preview.environment_overrides.join(", ") || "none"}\n\n` +
+      preview.note;
+    if (!confirm(description)) return;
+    showMaterializerOperation(await fetchJson("/_manager/api/materializers/operations", {
+      method:"POST", headers:{...headers(), "X-FSP-Operation":"materializer-lifecycle"},
+      body:JSON.stringify({action, target, configuration_revision:preview.configuration_revision}),
+    }));
+  } catch (error) {
+    $("materializerStatus").textContent = `Materializer operation failed: ${error.message}`;
+  }
+}
+
+async function loadMaterializerOperation() {
+  try {
+    const preview = await fetchJson("/_manager/api/materializers", {cache:"no-store"});
+    materializerTargets = new Set(preview.targets || []);
+    showMaterializerOperation(preview.operation || {});
+  } catch (error) {
+    $("materializerStatus").textContent = `Materializer controls unavailable: ${error.message}`;
+  }
 }
 
 async function forgetAgent(name) {
@@ -1331,7 +1471,7 @@ document.addEventListener("click", event => {
 });
 
 loadManagerAuthorization().then(authenticated => {
-  if (authenticated) { refresh(); loop(); }
+  if (authenticated) { loadMaterializerOperation(); refresh(); loop(); }
 });
 </script>
 </body>

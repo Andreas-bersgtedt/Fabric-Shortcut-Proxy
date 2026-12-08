@@ -207,6 +207,37 @@ async def test_agent_link_registers_and_handles_drain(monkeypatch):
         await asyncio.wait_for(drained.wait(), timeout=2.0)
     finally:
         await link.stop()
+        from fabric_shortcut_proxy.runtime.drain import set_draining
+        set_draining(False)
+
+
+async def test_drain_finishes_inflight_materialization_and_rejects_new_work():
+    from enterprise.agent_link import AgentLink
+    from fabric_shortcut_proxy.runtime.drain import is_draining, set_draining
+
+    drained = asyncio.Event()
+    finish = asyncio.Event()
+    link = AgentLink(client=_make(Registry()), on_drain=drained.set)
+    task = asyncio.create_task(finish.wait())
+    link._materialize_tasks["existing"] = task
+    try:
+        await link._handle_command(ControlCommand(kind="drain", drain=Drain()))
+        assert is_draining()
+        await asyncio.sleep(0)
+        assert not task.cancelled()
+        assert not drained.is_set()
+        await link._handle_command(ControlCommand(
+            kind="materialize", materialize=MaterializeTask(
+                task_id="new", table="sales", epoch=1, split_index=0,
+                source_table="sales", output_key="sales/0.parquet",
+            ),
+        ))
+        assert "new" not in link._materialize_tasks
+        finish.set()
+        await asyncio.wait_for(drained.wait(), 1)
+    finally:
+        await link.stop()
+        set_draining(False)
 
 
 async def test_agent_link_executes_materialize_command(monkeypatch):

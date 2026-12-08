@@ -63,12 +63,47 @@ The Namespace, PVs, and PVCs use Helm's keep policy. A Helm uninstall or rollbac
 treated as infrastructure or data cleanup. See the
 [migration guide](../HELM_MIGRATION_GUIDE.md).
 
+### Apply configuration without restarting the cluster
+
+Sign in as a System Administrator, save changes, then open **Operational >
+System > Open materializer controls**. Use **Apply saved configuration** to
+restart the complete materializer cohort. No legacy admin token is required
+for an authenticated administrator.
+
+The confirmation lists targets, configuration revision, saved restart-bound
+settings, and environment overrides. Drain stops new assignments, waits for
+accepted materialization work, then gracefully recycles. Restart can also
+recover stopped workers. Applying configuration uses a generation barrier so
+snapshot followers cannot rejoin the previous table plan.
+
+Wait for **succeeded**, which requires new process/container identity, readiness,
+and re-registration. If the operation fails or is interrupted, inspect its ID
+in Manager logs before retrying. One operation runs at a time. Do not force a
+second restart while the first is waiting for in-flight work.
+
+On AKS, enable `manager.materializerLifecycle.enabled=true` and
+`materializer.credentialStoreEnabled="1"` through Helm first. This grants the
+dedicated Manager service account access only to the configured materializer
+StatefulSet/pod names. Configure its workload-identity federation/IAM binding
+and Kubernetes API network access before enabling it. Autoscaling is not
+supported with the exact-name lifecycle role; change replicas through Helm.
+
+The operation does not delete PVCs, modules, saved configuration, secrets, or
+the active published snapshot. Serving agents keep the previous image until a
+replacement is published. Environment/Helm settings cannot be changed by
+restarting a worker; Manager-only changes still require a Manager restart.
+See [Manager lifecycle controls](../MANAGER_GUIDE.md#4-control-agents-safely)
+for the API, failure states, and audit records.
+
 ## 8.2 Operational endpoints
 
 | Endpoint | Method | Purpose |
 |---|---|---|
 | `/healthz` | GET | Liveness; 200 while the process is up |
 | `/readyz` | GET | Readiness; 200 when the snapshot is built and the source DB is reachable, else 503 |
+| `/_manager/api/materializers` | GET | Materializer targets, configuration revision, restart-bound settings, and environment overrides |
+| `/_manager/api/materializers/operations` | POST | Start an administrator-authorized drain, restart, or saved-configuration application |
+| `/_manager/api/materializers/operation` | GET | Read the durable current lifecycle operation and its outcome |
 | `/metrics` | GET | Prometheus text exposition: request counts, bytes served, cache hit/miss, SQL latency |
 | `/_admin/stats` | GET | JSON metrics snapshot plus cache occupancy |
 | `/_admin/timeline?table=` | GET | Per-table Fabric read timeline: proxy time vs Fabric-side gaps |

@@ -1,0 +1,77 @@
+{{- if .Values.manager.materializerLifecycle.enabled }}
+{{- if not (and .Values.manager.enabled .Values.materializer.enabled) }}
+{{- fail "manager.materializerLifecycle requires manager.enabled=true and materializer.enabled=true" }}
+{{- end }}
+{{- if .Values.materializer.autoscaling.enabled }}
+{{- fail "manager.materializerLifecycle requires materializer.autoscaling.enabled=false and a fixed replica count" }}
+{{- end }}
+{{- if and .Values.workloadIdentity.enabled (eq .Values.workloadIdentity.serviceAccountName "fsp-manager-lifecycle") }}
+{{- fail "manager.materializerLifecycle requires a dedicated manager ServiceAccount; workloadIdentity.serviceAccountName must not be fsp-manager-lifecycle" }}
+{{- end }}
+{{- if ne (toString .Values.materializer.credentialStoreEnabled) "1" }}
+{{- fail "manager.materializerLifecycle requires materializer.credentialStoreEnabled=1" }}
+{{- end }}
+{{- if not (regexMatch "^[1-9][0-9]*$" (toString .Values.materializer.replicas)) }}
+{{- fail "manager.materializerLifecycle requires materializer.replicas between 1 and 1000" }}
+{{- end }}
+{{- if gt (int .Values.materializer.replicas) 1000 }}
+{{- fail "manager.materializerLifecycle requires materializer.replicas between 1 and 1000" }}
+{{- end }}
+{{- if not (regexMatch "^[1-9][0-9]*$" (toString .Values.manager.materializerLifecycle.timeoutSeconds)) }}
+{{- fail "manager.materializerLifecycle.timeoutSeconds must be a positive integer" }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fsp-manager-lifecycle
+  namespace: {{ include "fsp.namespace" . }}
+  labels:
+    {{- include "fsp.commonLabels" . | nindent 4 }}
+  {{- if .Values.workloadIdentity.enabled }}
+  annotations:
+    {{- if and .Values.gcp.enabled (eq .Values.gcp.workloadIdentityProvider "gke") }}
+    iam.gke.io/gcp-service-account: {{ required "gcp.serviceAccountEmail is required for GKE Workload Identity" .Values.gcp.serviceAccountEmail | quote }}
+    {{- else }}
+    azure.workload.identity/client-id: {{ required "workloadIdentity.clientId is required" .Values.workloadIdentity.clientId | quote }}
+    {{- end }}
+  {{- end }}
+automountServiceAccountToken: true
+{{- with .Values.images.pullSecrets }}
+imagePullSecrets:
+{{- range . }}
+  - name: {{ . | quote }}
+{{- end }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fsp-manager-lifecycle
+  namespace: {{ include "fsp.namespace" . }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    resourceNames: ["fsp-materializer"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    resourceNames:
+      {{- range $index := until (int .Values.materializer.replicas) }}
+      - {{ printf "fsp-materializer-%d" $index | quote }}
+      {{- end }}
+    verbs: ["get", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fsp-manager-lifecycle
+  namespace: {{ include "fsp.namespace" . }}
+subjects:
+  - kind: ServiceAccount
+    name: fsp-manager-lifecycle
+    namespace: {{ include "fsp.namespace" . }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fsp-manager-lifecycle
+{{- end }}

@@ -335,6 +335,15 @@
           "properties": {
             "enabled": { "type": "boolean" },
             "operatorSecretName": { "type": "string", "minLength": 1 },
+            "materializerLifecycle": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled", "timeoutSeconds"],
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "timeoutSeconds": { "type": "integer", "minimum": 1 }
+              }
+            },
             "agentPlacementConfig": {
               "type": "object",
               "additionalProperties": true

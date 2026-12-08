@@ -37,7 +37,7 @@ spec:
         azure.workload.identity/use: "true"
         {{- end }}
     spec:
-      serviceAccountName: {{ include "fsp.serviceAccountName" . }}
+      serviceAccountName: {{ if .Values.manager.materializerLifecycle.enabled }}fsp-manager-lifecycle{{ else }}{{ include "fsp.serviceAccountName" . }}{{ end }}
       {{- include "fsp.imagePullSecrets" . | nindent 6 }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
@@ -112,6 +112,16 @@ spec:
                 name: {{ .Values.manager.operatorSecretName }}
                 optional: true
           env:
+            {{- if .Values.manager.materializerLifecycle.enabled }}
+            - name: FSP_MATERIALIZER_LIFECYCLE_ENABLED
+              value: "1"
+            - name: FSP_MATERIALIZER_NAMESPACE
+              value: {{ include "fsp.namespace" . | quote }}
+            - name: FSP_MATERIALIZER_STATEFULSET
+              value: "fsp-materializer"
+            - name: FSP_MATERIALIZER_LIFECYCLE_TIMEOUT_SECONDS
+              value: {{ .Values.manager.materializerLifecycle.timeoutSeconds | quote }}
+            {{- end }}
             {{- if .Values.gcp.enabled }}
             {{- if eq .Values.gcp.workloadIdentityProvider "aks" }}
             - name: GOOGLE_APPLICATION_CREDENTIALS

@@ -21,7 +21,7 @@ def test_unreleased_changelog_starts_at_package_release():
     assert (
         f"[Unreleased]: "
         "https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/"
-        f"compare/{version}...HEAD"
+        f"compare/v{version}...HEAD"
     ) in changelog
     assert f"[{version}]:" in changelog
     manual = (ROOT / "docs" / "manual" / "README.md").read_text(

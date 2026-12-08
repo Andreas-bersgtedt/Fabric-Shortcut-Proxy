@@ -85,7 +85,7 @@ def _package_version() -> str:
     try:
         return package_version("fabric-shortcut-proxy")
     except PackageNotFoundError:
-        return "3.2.4"
+        return "3.2.5"
 
 
 # ---------------------------------------------------------------------------

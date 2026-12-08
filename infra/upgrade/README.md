@@ -171,12 +171,13 @@ assembly reads those module IDs and installed-driver flavor IDs and requires
 them to match the reviewed declaration. No services are started.
 
 `release.json` is the reviewed compatibility declaration, not a discovery
-endpoint. Its minimum base is **3.2.5**, reserved for an installed base containing
+endpoint. Its minimum base is **3.2.5**, the first release containing
 the shared-lock/preflight hooks. Legacy 3.2.4 installations need a separately
 approved bootstrap to that base; this runner cannot retrofit hooks into them.
-Publishing remains blocked until package, chart, image defaults and the existing
-`cpp-1.0.0` source are aligned to a supported release version. Do not lower the
-minimum to advertise legacy upgrade support.
+Package, chart, image defaults and the C++ runtime are aligned to 3.2.5.
+Build and verify matching images before publishing. Do not lower the minimum
+to advertise legacy upgrade support. Bootstrap 3.2.5 manually before using the
+runner for a later approved release.
 
 The release attaches `fsp-upgrade.json` (schema 1) and the hashed
 `fabric-shortcut-proxy-<version>.tgz`. It attests both files and both pushed image

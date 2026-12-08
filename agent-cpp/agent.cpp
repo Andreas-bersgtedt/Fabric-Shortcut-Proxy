@@ -60,7 +60,7 @@ static const SocketHandle kInvalidSocket = -1;
 
 namespace fs = std::filesystem;
 
-static const char* APP_VERSION = "cpp-1.0.0";
+static const char* APP_VERSION = "cpp-3.2.5";
 
 // ---------------------------------------------------------------------------
 // platform shim

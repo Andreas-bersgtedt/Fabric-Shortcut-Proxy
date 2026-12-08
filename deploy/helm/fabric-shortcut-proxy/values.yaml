@@ -7,11 +7,11 @@ images:
   pullSecrets: []
   python:
     repository: fabric-shortcut-proxy-python
-    tag: "3.2.4"
+    tag: "3.2.5"
     digest: ""
   cpp:
     repository: fabric-shortcut-proxy-cpp
-    tag: "3.2.4"
+    tag: "3.2.5"
     digest: ""
   nginx:
     repository: nginx

@@ -6,6 +6,7 @@ import json
 import shutil
 import subprocess
 import threading
+import tomllib
 import uuid
 from pathlib import Path
 
@@ -575,6 +576,16 @@ def test_workflow_structure_preserves_approval_and_fixed_destination():
     assert set(release["on"]) == {"push"}
     assert release["on"]["push"]["tags"] == ["v*"]
     assert release["jobs"]["release"]["environment"] == "fsp-release"
+
+
+def test_publisher_accepts_aligned_release_metadata(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "infra/upgrade"))
+    spec = importlib.util.spec_from_file_location("fsp_release_metadata", ROOT / "infra/upgrade/publish.py")
+    publisher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(publisher)
+    monkeypatch.setattr(publisher, "checked", lambda _: "a" * 40)
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    assert publisher.prepare(f"v{version}", "a" * 40) == version
 
 
 def test_publisher_rejects_source_or_version_mismatch_before_build(monkeypatch):

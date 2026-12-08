@@ -1,7 +1,8 @@
 # C++ serving Agent
 
-Version: `cpp-1.0.0`. This is the stable 1.0 serving release.
-Its version is independent of the Python application's version.
+Version: `cpp-3.2.5`. The runtime version now matches the Python application
+for approved full-fleet releases. The read-only serving scope established by
+the stable `cpp-1.0.0` release is unchanged.
 
 ## Release scope
 

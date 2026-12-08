@@ -83,14 +83,17 @@ class MaterializerLifecycle:
 
     def status(self) -> dict:
         _, operation = self._read(OPERATION_KEY)
-        if operation.get("status") in _ACTIVE and time.time() > operation["deadline"]:
+        if (
+            operation.get("status") in _ACTIVE and operation.get("action") != "upgrade"
+            and time.time() > operation["deadline"]
+        ):
             operation = {**operation, "status": "interrupted",
                          "error": "Operation deadline passed. Inspect worker readiness before retrying."}
         return operation
 
     def ensure_idle(self) -> None:
         if self.status().get("status") in _ACTIVE:
-            raise HTTPException(409, "a materializer lifecycle operation is already running")
+            raise HTTPException(409, "a materializer lifecycle or software upgrade operation is already running")
 
     async def targets(self) -> list[str]:
         if config.MANAGER_SUPERVISION_MODE == "external":
@@ -266,26 +269,7 @@ class MaterializerLifecycle:
         else:
             old_identities = {s.name: s.pid for s in self.supervisors if s.name in names}
         self._save(operation, status="draining")
-        pending = set()
-        for name in names:
-            rec = records[name]
-            if rec is not None and self.registry.is_alive(rec.agent_id):
-                self.registry.queue_command(rec.agent_id, ControlCommand(kind="drain", drain=Drain()))
-                pending.add(name)
-            elif operation["action"] == "drain":
-                raise RuntimeError(f"cannot drain unavailable materializer {name}")
-        # A fresh heartbeat with no queued drain and zero inflight is an acknowledgement.
-        # A changed lease means the graceful exit and replacement already happened.
-        while pending:
-            for name in list(pending):
-                rec = await self._record(name)
-                if rec is not None and (
-                    rec.lease_id != old_leases[name]
-                    or (not rec.commands and rec.health.inflight == 0)
-                ):
-                    pending.remove(name)
-            if pending:
-                await asyncio.sleep(self.poll_interval)
+        await self._drain(names, records, old_leases, require_all=operation["action"] == "drain")
         self._save(operation, status="restarting")
         # The grace interval also allows data-plane requests to finish.
         await asyncio.sleep(max(0, config.AGENT_DRAIN_GRACE_SECONDS))
@@ -318,6 +302,53 @@ class MaterializerLifecycle:
                     completed.append(name)
             self._save(operation, completed=completed)
             if len(completed) < len(names):
+                await asyncio.sleep(self.poll_interval)
+
+    async def quiesce_for_upgrade(self, identifier: str) -> None:
+        def check_owner():
+            if self.leadership_check:
+                self.leadership_check()
+            _, operation = self._read(OPERATION_KEY)
+            if operation.get("id") != identifier or operation.get("action") != "upgrade" or operation.get("status") not in _ACTIVE:
+                raise HTTPException(409, "upgrade no longer owns the maintenance lock")
+
+        check_owner()
+        names = await self.targets()
+        if not names or self.external is None:
+            raise HTTPException(409, "AKS materializer lifecycle control must be enabled for upgrades")
+        records = {name: await self._record(name) for name in names}
+        leases = {name: rec.lease_id if rec else None for name, rec in records.items()}
+        await asyncio.wait_for(
+            self._drain(names, records, leases, require_all=True, check_owner=check_owner),
+            timeout=self.timeout,
+        )
+
+    async def _drain(
+        self, names: list[str], records: dict[str, AgentRecord | None],
+        old_leases: dict[str, str | None], *, require_all: bool,
+        check_owner: Callable[[], None] | None = None,
+    ) -> None:
+        pending = set()
+        for name in names:
+            rec = records[name]
+            if rec is not None and self.registry.is_alive(rec.agent_id):
+                self.registry.queue_command(rec.agent_id, ControlCommand(kind="drain", drain=Drain()))
+                pending.add(name)
+            elif require_all:
+                raise RuntimeError(f"cannot drain unavailable materializer {name}")
+        # A fresh heartbeat with no queued drain and zero inflight is an acknowledgement.
+        # A changed lease means the graceful exit and replacement already happened.
+        while pending:
+            if check_owner:
+                check_owner()
+            for name in list(pending):
+                rec = await self._record(name)
+                if rec is not None and (
+                    rec.lease_id != old_leases[name]
+                    or (not rec.commands and rec.health.inflight == 0)
+                ):
+                    pending.remove(name)
+            if pending:
                 await asyncio.sleep(self.poll_interval)
 
     async def _local_ready(self, name: str) -> bool:

@@ -959,6 +959,24 @@ def create_manager_app() -> FastAPI:
     # from the gateway catch-all (see enterprise.control.gateway._RESERVED_PREFIXES).
     if config.ENABLE_CONFIG_BUILDER:
         from fabric_shortcut_proxy.configbuilder.router import router as config_builder_router
+        from fabric_shortcut_proxy.updates.service import Settings, Updates
+
+        def _component_versions():
+            return [*Updates._local_components(), *[
+                {
+                    "name": row["agent_id"], "version": row["version"], "build": None,
+                    "ready": registry.is_alive(row["agent_id"]) and not row["draining"],
+                }
+                for row in registry.list_public()
+                if registry.is_alive(row["agent_id"])
+            ]]
+
+        app.state.software_updates = Updates(
+            store, settings=Settings.environment(), components=_component_versions,
+            leadership_check=_require_active_leader,
+            lifecycle_available=getattr(app.state, "materializer_lifecycle", None) is not None
+            and app.state.materializer_lifecycle.external is not None,
+        )
         app.include_router(config_builder_router)
 
     # The re-identification endpoint is intentionally absent unless both its

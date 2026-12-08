@@ -95,6 +95,55 @@ restarting a worker; Manager-only changes still require a Manager restart.
 See [Manager lifecycle controls](../MANAGER_GUIDE.md#4-control-agents-safely)
 for the API, failure states, and audit records.
 
+### Software updates
+
+Sign in as a **System Administrator** and open **Operational > System > Software
+updates**. The panel shows the running version/build, deployment mode, and
+component versions. **Check for updates** reads official GitHub releases, not
+new commits on `main`. Stable releases are the default; a deployment owner can
+explicitly enable the prerelease channel.
+
+Review the candidate's publication date and release notes before selecting
+Update. An empty release body uses a labelled link to the repository changelog
+at that release tag. Offline/rate-limited GitHub and missing release artifacts
+are reported as unavailable or blocked, not as confirmation that FSP is current.
+
+Automatic Update is opt-in and supports the fixed-replica AKS Helm deployment
+only. Other installation modes show the
+[manual deployment instructions](../../infra/fsp-demo/README.md). The deployment
+owner must first bootstrap a Manager with upgrade hooks, publish compatible
+attested images/chart and `fsp-upgrade.json`, configure a protected GitHub
+deployment environment and scoped runner, and pin the approved workflow commit.
+See [setup and permissions](../MANAGER_GUIDE.md#software-release-checks-and-approved-deployments)
+and the [runner contract](../../infra/upgrade/README.md). Existing releases without
+approved deployment artifacts cannot be installed from the portal.
+
+Before approving:
+
+1. Read compatibility, module/driver requirements, migration notes, expected
+   disruption, and rollback limitations.
+2. Back up configuration, encrypted credentials and their key, user directory,
+   and persistent artifact data. Confirm you can restore them.
+3. Acknowledge the backup, type the displayed `UPDATE <version>`, and select
+   **Update**. The reviewed release expires after 15 minutes.
+4. Follow the durable operation and GitHub deployment link through preflight,
+   deployment, and verification. Reopening System resumes progress and history.
+
+The deployment drains materializers and starts a fresh snapshot generation
+before reporting all target versions/build and readiness verified. It preserves
+live Helm values, secrets, workload identity, configuration, and PVC data.
+Materialization pauses during replacement; serving availability still depends
+on the existing healthy serving replicas. Do not start another maintenance
+operation or restart the cluster while an update is active.
+
+A failed or ambiguous deployment is not a successful update. If dispatch outcome
+is unknown, refresh and inspect the protected GitHub run; the shared maintenance
+lock stays held to prevent duplicates. Recovery status distinguishes verified
+recovery from manual intervention. Do not clear the lock until the deployment
+owner proves no job can still mutate the installation. Irreversible migrations
+require a separate manual deployment; Helm rollback does not restore changed
+source data or recover lost keys.
+
 ## 8.2 Operational endpoints
 
 | Endpoint | Method | Purpose |

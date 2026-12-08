@@ -198,12 +198,9 @@ def create_admin_router(
         if user is not None:
             if not user.can("system.admin"):
                 raise HTTPException(403, "system administrator permission required")
-            origin = request.headers.get("origin")
-            if (
-                request.headers.get("sec-fetch-site") == "cross-site"
-                or (origin and origin.rstrip("/") != str(request.base_url).rstrip("/"))
-            ):
-                raise HTTPException(403, "same-origin operator request required")
+            from fabric_shortcut_proxy.security.operator_auth import require_same_origin
+
+            require_same_origin(request)
             request.state.user = user
             if lifecycle is not None:
                 lifecycle.ensure_idle()
@@ -216,6 +213,8 @@ def create_admin_router(
         if authorization_enforced(request.url.path):
             raise HTTPException(401, "administrator authentication required")
         if not token_required:
+            if lifecycle is not None:
+                lifecycle.ensure_idle()
             return
         raise HTTPException(status_code=401, detail="admin token required")
 

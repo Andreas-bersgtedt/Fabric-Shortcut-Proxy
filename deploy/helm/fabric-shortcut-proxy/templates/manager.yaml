@@ -3,6 +3,18 @@
 {{- $policyBundle := .Values.manager.policyBundle | default dict }}
 {{- $policyAzure := $policyBundle.azure | default dict }}
 {{- $replicaSpool := .Values.federation.replicaUploadSpool | default dict }}
+{{- $upgrade := .Values.manager.upgrade }}
+{{- if $upgrade.enabled }}
+{{- if or (not .Values.manager.materializerLifecycle.enabled) (ne .Values.manager.configBuilderEnabled "1") }}
+{{- fail "manager.upgrade requires materializer lifecycle control and configBuilderEnabled=1" }}
+{{- end }}
+{{- if .Values.cppAgent.autoscaling.enabled }}
+{{- fail "manager.upgrade requires fixed C++ replicas" }}
+{{- end }}
+{{- if or (not (regexMatch "^refs/(heads|tags)/[A-Za-z0-9][A-Za-z0-9._/-]*$" $upgrade.workflowRef)) (contains ".." $upgrade.workflowRef) (not $upgrade.workflowSha) (not $upgrade.githubSecretName) }}
+{{- fail "manager.upgrade requires an approved workflowRef, immutable workflowSha, and githubSecretName" }}
+{{- end }}
+{{- end }}
 {{- if ($policyBundle.enabled | default false) }}
 {{- $hasPolicyUrl := ne ($policyBundle.url | default "") "" }}
 {{- $hasPolicyAzure := ne ($policyAzure.accountUrl | default "") "" }}
@@ -114,6 +126,22 @@ spec:
           env:
             - name: FORWARDED_ALLOW_IPS
               value: {{ .Values.manager.forwardedAllowIps | quote }}
+            - name: FSP_UPDATE_DEPLOYMENT_MODE
+              value: aks
+            - name: FSP_UPDATE_CHANNEL
+              value: {{ $upgrade.channel | quote }}
+            - name: FSP_UPGRADE_EXPECTED_AGENTS
+              value: {{ add (ternary (int .Values.materializer.replicas) 0 .Values.materializer.enabled) (ternary (int .Values.cppAgent.replicas) 0 .Values.cppAgent.enabled) | quote }}
+            {{- if $upgrade.enabled }}
+            - name: FSP_UPGRADE_ENABLED
+              value: "1"
+            - name: FSP_UPGRADE_WORKFLOW_REF
+              value: {{ $upgrade.workflowRef | quote }}
+            - name: FSP_UPGRADE_WORKFLOW_SHA
+              value: {{ $upgrade.workflowSha | quote }}
+            - name: FSP_UPGRADE_TOKEN_FILE
+              value: /var/run/fsp-upgrade/token
+            {{- end }}
             {{- if .Values.manager.materializerLifecycle.enabled }}
             - name: FSP_MATERIALIZER_LIFECYCLE_ENABLED
               value: "1"
@@ -341,6 +369,11 @@ spec:
               drop:
                 - ALL
           volumeMounts:
+            {{- if $upgrade.enabled }}
+            - name: upgrade-github-token
+              mountPath: /var/run/fsp-upgrade
+              readOnly: true
+            {{- end }}
             {{- if .Values.storage.azureFiles.enabled }}
             - name: artifacts
               mountPath: /artifacts
@@ -383,6 +416,15 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- if $upgrade.enabled }}
+        - name: upgrade-github-token
+          secret:
+            secretName: {{ $upgrade.githubSecretName }}
+            defaultMode: 0440
+            items:
+              - key: {{ $upgrade.githubTokenKey }}
+                path: token
+        {{- end }}
         - name: artifacts
           persistentVolumeClaim:
             claimName: fsp-artifacts

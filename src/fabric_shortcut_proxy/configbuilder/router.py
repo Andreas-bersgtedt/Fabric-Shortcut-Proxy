@@ -64,10 +64,13 @@ from fabric_shortcut_proxy.security.credential_store import (
     looks_masked,
     tokenization_env_var,
 )
+from fabric_shortcut_proxy.updates.router import router as updates_router
 
 log = get_logger(__name__)
 
 router = APIRouter(prefix="/_config")
+
+router.include_router(updates_router)
 _HTML_PATH = pathlib.Path(__file__).parent / "index.html"
 # Config objects are import-time snapshots. Keep deleted ids hidden from builder
 # reads until restart, when the persisted files become the new snapshots.

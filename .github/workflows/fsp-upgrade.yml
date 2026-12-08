@@ -1,0 +1,66 @@
+name: Approved FSP upgrade
+run-name: FSP upgrade ${{ inputs.operation_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation_id:
+        description: Stored reviewed operation UUID
+        required: true
+        type: string
+      release_tag:
+        description: Official release tag
+        required: true
+        type: string
+      manifest_sha256:
+        description: SHA-256 of reviewed fsp-upgrade.json bytes
+        required: true
+        type: string
+      configuration_revision:
+        description: Reviewed stored configuration revision
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  # One protected destination per repository/environment. This deliberately
+  # serializes even if environment destination variables are edited mid-run.
+  group: fsp-upgrade-destination
+  cancel-in-progress: false
+
+jobs:
+  upgrade:
+    if: github.repository == 'Andreas-bersgtedt/Fabric-Shortcut-Proxy' && github.ref == 'refs/heads/main'
+    environment: fsp-upgrade
+    runs-on: [self-hosted, linux, fsp-upgrade]
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_HOST: github.com
+      FSP_OPERATION_ID: ${{ inputs.operation_id }}
+      FSP_RELEASE_TAG: ${{ inputs.release_tag }}
+      FSP_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+      FSP_CONFIGURATION_REVISION: ${{ inputs.configuration_revision }}
+      FSP_NAMESPACE: ${{ vars.FSP_NAMESPACE }}
+      FSP_HELM_RELEASE: ${{ vars.FSP_HELM_RELEASE }}
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          clean: true
+      - name: Preflight
+        id: preflight
+        run: python infra/upgrade/runner.py preflight
+      - name: Deployment
+        id: deployment
+        run: python infra/upgrade/runner.py deploy
+      - name: Health verification
+        id: verification
+        run: python infra/upgrade/runner.py verify
+      - name: Recovery
+        if: ${{ always() && steps.preflight.outcome == 'success' && steps.verification.outcome != 'success' }}
+        run: python infra/upgrade/runner.py recover

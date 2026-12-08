@@ -76,6 +76,42 @@ def test_materializer_lifecycle_is_disabled_by_default() -> None:
     assert "kind: Role\n" not in rendered
 
 
+def test_software_upgrade_is_disabled_by_default() -> None:
+    rendered = _render()
+    assert "FSP_UPGRADE_ENABLED" not in rendered
+    assert "upgrade-github-token" not in rendered
+    assert "name: FSP_UPDATE_DEPLOYMENT_MODE" in rendered
+
+
+def test_software_upgrade_requires_explicit_deployment_prerequisites() -> None:
+    result = _helm("template", "fsp", str(CHART), "--set", "manager.upgrade.enabled=true",
+                   expect_success=False)
+    assert result.returncode != 0
+    assert "manager.upgrade requires" in result.stderr
+
+
+def test_software_upgrade_mounts_existing_secret_only_into_manager() -> None:
+    rendered = _render(
+        "--set", "manager.upgrade.enabled=true",
+        "--set", "cppAgent.autoscaling.enabled=false",
+        "--set-string", "manager.configBuilderEnabled=1",
+        "--set", "manager.materializerLifecycle.enabled=true",
+        "--set-string", "materializer.credentialStoreEnabled=1",
+        "--set-string", "manager.upgrade.workflowRef=refs/heads/approved",
+        "--set-string", "manager.upgrade.workflowSha=" + "a" * 40,
+        "--set-string", "manager.upgrade.githubSecretName=approved-actions-token",
+    )
+    manager = next(document for document in rendered.split("---")
+                   if "kind: Deployment\n" in document and "\n  name: fsp-manager\n" in document)
+    assert "secretName: approved-actions-token" in manager
+    assert "name: FSP_UPGRADE_ENABLED" in manager
+    assert "readOnly: true" in manager
+    for document in rendered.split("---"):
+        if document != manager:
+            assert "approved-actions-token" not in document
+            assert "name: FSP_UPGRADE_TOKEN_FILE" not in document
+
+
 def test_materializer_lifecycle_scopes_rbac_to_fixed_names_and_manager_account() -> None:
     rendered = _render(
         "--set", "manager.materializerLifecycle.enabled=true",

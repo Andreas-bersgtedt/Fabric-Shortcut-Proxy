@@ -249,9 +249,79 @@ validation also makes that saved source ready for table changes; it is not neces
 to open, test, and save an unchanged source before adding a table.
 
 Use **Files & object storage** in the same tab to configure local, S3-compatible,
-Azure, or Google Cloud Storage mounts. A mount bucket must not reuse the
-warehouse bucket name. GCS mounts use ADC/workload identity; no GCS secret is
-stored in `config.mounts.json`.
+Azure Blob/ADLS Gen2, or Google Cloud Storage mounts. Hover over each input or
+selector for its definition. Root and prefix explanations also appear below the
+inputs and change with the selected backend.
+
+### File and object storage field meanings
+
+**Bucket is the alias clients see at FSP**, not necessarily the source bucket.
+For example, set Bucket to `crosscloud` and use `s3://crosscloud/file.parquet`
+with FSP's endpoint in the client. The alias does not create cloud storage and
+must not reuse the database warehouse bucket name.
+
+| Field | What to enter |
+|---|---|
+| Backend | `local` for an existing filesystem directory; `s3` for S3/MinIO/compatible storage; `gcs` for Google Cloud Storage; `azure` for Blob or ADLS Gen2 through the Blob API. |
+| Root path (`local`) | A directory visible to the FSP process, such as `/mnt/share` or a Windows UNC path. Mount NFS/SMB in the OS first; containers need the path inside the container. Not a directory on your browser computer. |
+| Upstream bucket (`s3`, `gcs`) | Source bucket name only, such as `reports-bucket`. No `s3://`, `gs://`, endpoint, or folder. For GCS this is not a project ID. |
+| Container (`azure`) | Container name only, also called a filesystem in ADLS Gen2. Configure the storage account separately. |
+| Prefix | Optional source-relative subdirectory, such as `reports/`. It is prepended to backend reads and hidden from client keys. Blank exposes the whole configured root; do not enter a full URL or parent traversal. |
+| Credential id | Name of an encrypted upstream credential in the Manager, not a secret. Leave secret fields blank to reuse a saved credential. |
+| Read-only | Clients can list/read, not write/delete. This does not change source permissions. |
+
+With Bucket `crosscloud`, Upstream bucket `reports-bucket`, and Prefix `reports/`,
+client key `file.parquet` reads `s3://reports-bucket/reports/file.parquet`
+on S3 or `gs://reports-bucket/reports/file.parquet` on GCS. Clients must **not**
+repeat `reports/` in their keys. For a local root `/mnt/share`, the same key reads
+`/mnt/share/reports/file.parquet`.
+
+For **S3**, Endpoint is the upstream API base URL (not FSP and not a bucket URL);
+blank uses AWS endpoint resolution. Region is the upstream signing region;
+blank uses SDK configuration. Addressing style selects path-style
+(`endpoint/bucket/key`) or virtual-hosted (`bucket.endpoint/key`). The blank
+selection uses path-style for a custom endpoint, otherwise SDK automatic
+selection. Signature version selects upstream signing, normally SigV4. Verify
+TLS is blank for SDK verification, a runtime-visible CA bundle path for a private
+CA, or `false` to disable verification (unsafe for production). FIPS and
+dual-stack request upstream AWS endpoint variants where supported.
+
+S3 Authentication selects an encrypted stored credential, the runtime's AWS
+default provider chain, or unsigned anonymous access to public data. Stored
+Auth type selects static keys, temporary STS keys/token, an assumed IAM role,
+OIDC web identity, or an AWS/SSO profile. Role ARN identifies the assumed role;
+External id and Session name configure the STS request. Token files and profiles
+must exist for the FSP runtime user, not on the browser computer. Supplied STS
+session keys expire; role modes support automatic refresh.
+
+For **Azure/ADLS**, Storage account is the account name; Account URL is the full
+Blob service URL without a container/SAS, for example
+`https://mystorageacct.blob.core.windows.net`. Use the **Blob** endpoint even for
+ADLS Gen2, not `dfs` or `abfss://`. Endpoint suffix builds the URL with the
+account name (default `blob.core.windows.net`); an explicit URL overrides it.
+A stored connection string supplies its own endpoint and overrides both.
+Container and Prefix remain separate.
+
+Azure Authentication selects a stored credential, runtime
+`DefaultAzureCredential`, managed identity, or public anonymous access. Stored
+Auth type accepts an account key, SAS token (not a URL), full connection string,
+service principal (tenant ID, application/client ID, and secret **value**), managed
+identity (optional user-assigned client ID), or workload identity (tenant/client
+IDs and a projected token-file path). Blank managed-identity client ID selects
+system-assigned identity. Source data read/list permissions are required.
+
+For **GCS**, Authentication selects ADC/workload identity in the FSP runtime or
+anonymous access to public data. No GCS key is entered in this editor or saved
+in `config.mounts.json`; configure the runtime identity with object read/list access.
+
+Select **Test connection** (or **Test path** for local storage), then **Save
+source** to verify reachability and persist the source and any supplied secrets.
+Use **Save all storage sources** for staged changes and the enable switch.
+Restart the serving process to apply mount changes. Upstream credentials are
+separate from the scoped S3 access keys clients use to authenticate to FSP.
+
+The [storage configuration reference](CONFIGURATION.md#14-storage-proxy-mounted-buckets-files--object-stores)
+lists every connection and credential field and its configuration meaning.
 
 ## 3. Select tables and splits
 

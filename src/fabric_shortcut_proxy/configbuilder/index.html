@@ -414,12 +414,13 @@
     <div class="hint" style="margin-bottom:12px;">Serve <b>existing files</b> from a storage backend through this proxy's S3 endpoint,
       <b>alongside</b> your database tables. Backends: <code>local</code> — a filesystem path (an
       <b>OS-mounted NFS or SMB share</b>, e.g. <code>\\server\share</code> or <code>/mnt/share</code>);
-      <code>s3</code> — a native upstream <b>S3 / MinIO / S3-compatible</b> bucket; and
-      <code>azure</code> — a native <b>Azure Blob / ADLS Gen2</b> container. Each mount maps one S3 <b>bucket</b>
+      <code>s3</code> — a native upstream <b>S3 / MinIO / S3-compatible</b> bucket;
+      <code>gcs</code> — a <b>Google Cloud Storage</b> bucket; and
+      <code>azure</code> — an <b>Azure Blob / ADLS Gen2</b> container accessed through the Blob API. Each mount maps one client-facing S3 <b>bucket alias</b>
       to a backend and is served <b>read-only</b>. Changes save to <code>config.mounts.json</code> and apply on the next restart.</div>
 
     <div class="checkbox" style="margin:6px 0 14px;">
-      <input type="checkbox" id="storageEnabled" />
+      <input type="checkbox" id="storageEnabled" title="Enable read-only serving of configured mounts through FSP's S3 endpoint. Save the setting and restart to apply it; this does not mount an OS share or create cloud storage." />
       <span>Enable storage proxy (<code>ENABLE_STORAGE_PROXY</code>)</span>
     </div>
 
@@ -434,41 +435,43 @@
   <div class="card" style="margin-top:16px;">
     <h2 id="mountEditTitle">Edit storage source</h2>
     <div class="hint" style="margin-bottom:12px;">Enter the source details. Save source verifies reachability, stores new credentials when needed, and persists the source.</div>
-    <label>Bucket <span class="hint">(the S3 bucket name Fabric/clients will use)</span></label>
-    <input id="mountBucket" placeholder="secure-nfs" />
+    <label>Bucket <span class="hint">(client-facing S3 bucket alias, not the upstream bucket)</span></label>
+    <input id="mountBucket" placeholder="secure-nfs" title="The bucket alias Fabric and S3 clients use at the FSP endpoint, for example crosscloud in s3://crosscloud/file.parquet. It does not create or rename upstream storage. Use a unique valid S3 bucket name, different from the database warehouse bucket." />
     <label>Backend</label>
-    <select id="mountBackend"></select>
+    <select id="mountBackend" title="Where the existing files live: local = a path visible to the FSP process; s3 = AWS S3 or an S3-compatible service; gcs = Google Cloud Storage; azure = Azure Blob or ADLS Gen2 via its Blob endpoint. Clients use FSP's S3 endpoint for all backends."></select>
     <label id="mountRootLabel">Root path</label>
-    <input id="mountRoot" placeholder="Z:\finance   ·   /mnt/share   ·   \\server\share" />
-    <label>Prefix <span class="hint">(optional — confine serving to this subfolder)</span></label>
-    <input id="mountPrefix" placeholder="reports/" />
+    <input id="mountRoot" placeholder="Z:\finance   ·   /mnt/share   ·   \\server\share" aria-describedby="mountRootHint" title="An existing directory visible to the FSP process, such as /mnt/share or a Windows UNC path. Mount NFS/SMB in the OS first; in a container, use the path inside that container. FSP does not mount network shares." />
+    <div class="hint" id="mountRootHint">Existing directory on the FSP host or inside its container, not a path on the browser's computer.</div>
+    <label>Prefix <span class="hint">(optional source subdirectory; hidden from client keys)</span></label>
+    <input id="mountPrefix" placeholder="reports/" aria-describedby="mountPrefixHint" title="Optional path relative to the root, never a full URL or absolute path. FSP prepends it to client keys and removes it from listings. With reports/, clients request file.parquet to read reports/file.parquet. Blank exposes the whole configured root; parent traversal is not allowed." />
+    <div class="hint" id="mountPrefixHint">For root /mnt/share and prefix reports/, client key file.parquet reads /mnt/share/reports/file.parquet.</div>
 
     <!-- S3-only connection + auth fields -->
     <div id="s3Conn" style="display:none;">
       <hr style="border:none;border-top:1px solid var(--border,#2a2a3a);margin:14px 0;" />
       <label>Endpoint <span class="hint">(optional — MinIO/Ceph/R2/…; blank = AWS S3)</span></label>
-      <input id="mountEndpoint" placeholder="https://minio.local:9000" />
+      <input id="mountEndpoint" placeholder="https://minio.local:9000" title="Base URL of the upstream S3 API, including scheme and optional port, not a bucket or object URL. Leave blank for AWS S3 endpoint resolution. For MinIO, Ceph, or R2, enter that service's S3 endpoint, not the FSP endpoint." />
       <label>Region <span class="hint">(optional)</span></label>
-      <input id="mountRegion" placeholder="us-east-1" />
+      <input id="mountRegion" placeholder="us-east-1" title="Upstream AWS region used for endpoint selection and request signing, for example eu-west-1. For a compatible service use its required signing region. Blank uses the AWS SDK configuration; it does not mean us-east-1 automatically." />
       <label>Addressing style</label>
-      <select id="mountAddressing">
+      <select id="mountAddressing" title="How requests address the upstream bucket: path = endpoint/bucket/key; virtual = bucket.endpoint/key. Blank chooses path for a custom Endpoint, otherwise SDK auto selection.">
         <option value="">auto (path for custom endpoints)</option>
         <option value="path">path — MinIO / Ceph</option>
         <option value="virtual">virtual-hosted</option>
       </select>
       <label>Signature version</label>
-      <select id="mountSigVer">
+      <select id="mountSigVer" title="Authentication signature for requests to the upstream S3 service, not client requests to FSP. Blank uses the SDK default (normally SigV4); s3v4 selects SigV4 explicitly. Use legacy s3/SigV2 only if required by the upstream service.">
         <option value="">default (SigV4)</option>
         <option value="s3v4">s3v4</option>
         <option value="s3">s3 (SigV2 — legacy)</option>
       </select>
       <label>Verify TLS <span class="hint">(blank = verify · <code>false</code> = skip · or a CA bundle path)</span></label>
-      <input id="mountVerify" placeholder="false   ·   /etc/ssl/minio-ca.pem" />
-      <div class="checkbox" style="margin:8px 0;"><input type="checkbox" id="mountFips" /><span>Use FIPS endpoints</span></div>
-      <div class="checkbox" style="margin:8px 0;"><input type="checkbox" id="mountDualstack" /><span>Use dual-stack endpoints</span></div>
+      <input id="mountVerify" placeholder="false   ·   /etc/ssl/minio-ca.pem" title="Blank verifies the upstream TLS certificate using the SDK trust configuration. Enter a CA bundle file path visible to the FSP process for a private CA. false disables certificate verification and is unsafe for production. This does not configure FSP's own HTTPS certificate." />
+      <div class="checkbox" style="margin:8px 0;"><input type="checkbox" id="mountFips" title="Ask the AWS SDK to use an upstream FIPS endpoint where supported. This does not make the entire FSP deployment FIPS compliant." /><span>Use FIPS endpoints</span></div>
+      <div class="checkbox" style="margin:8px 0;"><input type="checkbox" id="mountDualstack" title="Ask the AWS SDK for an upstream endpoint supporting IPv4 and IPv6 where available. This does not change FSP's listening address." /><span>Use dual-stack endpoints</span></div>
 
       <label>Authentication</label>
-      <select id="mountAuthSource">
+      <select id="mountAuthSource" title="How FSP authenticates to the upstream S3 bucket. Stored credential resolves an encrypted Manager credential ID; instance uses the AWS SDK default provider chain in the FSP runtime; anonymous sends unsigned requests to public data. These are not the S3 access keys clients use to authenticate to FSP.">
         <option value="credential">Stored credential (recommended)</option>
         <option value="anonymous">Anonymous — public bucket</option>
         <option value="instance">Instance role / default provider chain</option>
@@ -476,10 +479,10 @@
 
       <div id="s3CredBox">
         <label>Credential id <span class="hint">(names the encrypted secret this mount uses)</span></label>
-        <input id="mountCredential" placeholder="s3vault" />
+        <input id="mountCredential" placeholder="s3vault" title="Logical ID of the encrypted upstream S3 credential in the Manager, not an access key or bucket name. Reuse an existing ID with secret fields blank, or enter credential details to store under this ID when saving." />
         <div class="hint" style="margin:4px 0 10px;">Enter a new upstream secret below. Save source stores it encrypted in the Manager; the secret is never written to <code>config.mounts.json</code>.</div>
         <label>Auth type</label>
-        <select id="s3AuthMode">
+        <select id="s3AuthMode" title="Credential mechanism used for upstream S3: long-lived keys, temporary STS keys, an assumed role, an OIDC token file, or an AWS profile. Profile and token-file paths must be available to the FSP runtime user.">
           <option value="static">static — access key + secret</option>
           <option value="session">session — keys + session token (STS)</option>
           <option value="assume_role">assume_role — STS role (auto-refresh)</option>
@@ -487,14 +490,14 @@
           <option value="profile">profile — a named ~/.aws profile</option>
           <option value="sso">sso — IAM Identity Center profile</option>
         </select>
-        <div class="s3f" data-modes="static session"><label>Access key</label><input id="s3AccessKey" placeholder="AKIA…" /></div>
-        <div class="s3f" data-modes="static session"><label>Secret key</label><input id="s3SecretKey" type="password" placeholder="Enter secret_access_key" /></div>
-        <div class="s3f" data-modes="session"><label>Session token</label><input id="s3SessionToken" type="password" placeholder="STS session token" /></div>
-        <div class="s3f" data-modes="assume_role web_identity"><label>Role ARN</label><input id="s3RoleArn" placeholder="arn:aws:iam::123456789012:role/reader" /></div>
-        <div class="s3f" data-modes="assume_role"><label>External id <span class="hint">(optional)</span></label><input id="s3ExternalId" /></div>
-        <div class="s3f" data-modes="assume_role web_identity"><label>Session name <span class="hint">(optional)</span></label><input id="s3SessionName" placeholder="fsp-proxy" /></div>
-        <div class="s3f" data-modes="web_identity"><label>Web identity token file</label><input id="s3TokenFile" placeholder="/var/run/secrets/eks.amazonaws.com/serviceaccount/token" /></div>
-        <div class="s3f" data-modes="profile sso"><label>Profile</label><input id="s3Profile" placeholder="default" /></div>
+        <div class="s3f" data-modes="static session"><label>Access key</label><input id="s3AccessKey" placeholder="AKIA…" title="Upstream AWS/S3 access key ID. For temporary STS credentials, supply the matching secret key and session token as well. This is not a client-facing FSP access key." /></div>
+        <div class="s3f" data-modes="static session"><label>Secret key</label><input id="s3SecretKey" type="password" placeholder="Enter secret_access_key" title="Secret access key matching the upstream access key ID. Saved encrypted in the credential store, never in config.mounts.json." /></div>
+        <div class="s3f" data-modes="session"><label>Session token</label><input id="s3SessionToken" type="password" placeholder="STS session token" title="AWS STS session token matching the temporary access key and secret. These supplied credentials expire; use a role-based mode for automatic refresh." /></div>
+        <div class="s3f" data-modes="assume_role web_identity"><label>Role ARN</label><input id="s3RoleArn" placeholder="arn:aws:iam::123456789012:role/reader" title="ARN of the AWS IAM role FSP assumes to read upstream data. assume_role uses the runtime's AWS source credentials; web_identity exchanges the configured OIDC token." /></div>
+        <div class="s3f" data-modes="assume_role"><label>External id <span class="hint">(optional)</span></label><input id="s3ExternalId" title="ExternalId supplied to STS AssumeRole when required by the target role's trust policy, commonly for cross-account access." /></div>
+        <div class="s3f" data-modes="assume_role web_identity"><label>Session name <span class="hint">(optional)</span></label><input id="s3SessionName" placeholder="fsp-proxy" title="Role session name used in STS and AWS audit records. Blank uses FSP's default session name." /></div>
+        <div class="s3f" data-modes="web_identity"><label>Web identity token file</label><input id="s3TokenFile" placeholder="/var/run/secrets/eks.amazonaws.com/serviceaccount/token" title="Path inside the FSP runtime to a readable OIDC token file, for example an EKS IRSA service-account token. Enter the path, not the token contents." /></div>
+        <div class="s3f" data-modes="profile sso"><label>Profile</label><input id="s3Profile" placeholder="default" title="AWS shared configuration profile available to the OS user running FSP. SSO profiles need a valid SDK-readable login/cache; a profile on the browser's computer is not used." /></div>
         <div class="actions" style="display:none;"><button class="btn ghost" id="btnSaveS3Cred">Save S3 credential</button></div>
         <div class="status" id="s3CredStatus"></div>
       </div>
@@ -504,14 +507,14 @@
     <div id="azConn" style="display:none;">
       <hr style="border:none;border-top:1px solid var(--border,#2a2a3a);margin:14px 0;" />
       <label>Storage account <span class="hint">(the account name — omit only if using a connection string or a full account URL)</span></label>
-      <input id="mountAzAccount" placeholder="mystorageacct" />
+      <input id="mountAzAccount" placeholder="mystorageacct" title="Azure storage account name only, not a container, URL, or connection string. Used to build https://ACCOUNT.blob.core.windows.net unless Account URL or a stored connection string supplies the endpoint." />
       <label>Account URL <span class="hint">(optional — Azurite / sovereign clouds; overrides the account name)</span></label>
-      <input id="mountAzEndpoint" placeholder="https://mystorageacct.blob.core.windows.net" />
+      <input id="mountAzEndpoint" placeholder="https://mystorageacct.blob.core.windows.net" title="Full upstream Blob service account URL, without a container or SAS token. Overrides the account-name/suffix URL; a connection-string credential supplies its own endpoint. ADLS Gen2 uses the blob endpoint here, not dfs, abfs, or abfss. Also supports Azurite/sovereign-cloud URLs." />
       <label>Endpoint suffix <span class="hint">(optional — e.g. <code>blob.core.chinacloudapi.cn</code>)</span></label>
-      <input id="mountAzSuffix" placeholder="blob.core.windows.net" />
+      <input id="mountAzSuffix" placeholder="blob.core.windows.net" title="Blob service DNS suffix used with Storage account, for example blob.core.chinacloudapi.cn. Blank uses blob.core.windows.net. Ignored when Account URL or a connection-string credential supplies the endpoint; do not include https:// or the account name." />
 
       <label>Authentication</label>
-      <select id="mountAzAuthSource">
+      <select id="mountAzAuthSource" title="How FSP authenticates to Azure storage: an encrypted credential; DefaultAzureCredential in the FSP runtime; managed identity; or anonymous public access. Independent of client authentication to FSP. For a user-assigned managed identity client ID, use a stored managed_identity credential.">
         <option value="credential">Stored credential (recommended)</option>
         <option value="default">DefaultAzureCredential (env / MI / CLI)</option>
         <option value="managed_identity">Managed identity</option>
@@ -520,10 +523,10 @@
 
       <div id="azCredBox">
         <label>Credential id <span class="hint">(names the encrypted secret this mount uses)</span></label>
-        <input id="mountAzCredential" placeholder="blobvault" />
+        <input id="mountAzCredential" placeholder="blobvault" title="Logical ID of the encrypted Azure credential in the Manager, not a storage key or account name. Reuse an existing ID with secret fields blank, or supply credential details to save under this ID." />
         <div class="hint" style="margin:4px 0 10px;">Enter a new upstream secret below. Save source stores it encrypted in the Manager; the secret is never written to <code>config.mounts.json</code>.</div>
         <label>Auth type</label>
-        <select id="azAuthMode">
+        <select id="azAuthMode" title="Mechanism in the stored Azure credential: shared account key, SAS, connection string, service-principal secret, managed identity, or workload identity. Identity modes require read/list authorization on the upstream data.">
           <option value="account_key">account_key — storage account shared key</option>
           <option value="sas">sas — account/service SAS token</option>
           <option value="connection_string">connection_string — full connection string</option>
@@ -531,16 +534,16 @@
           <option value="managed_identity">managed_identity — user-assigned client id</option>
           <option value="workload_identity">workload_identity — federated token file</option>
         </select>
-        <div class="azf" data-modes="account_key"><label>Account key</label><input id="azAccountKey" type="password" placeholder="base64 shared key" /></div>
-        <div class="azf" data-modes="sas"><label>SAS token</label><input id="azSasToken" type="password" placeholder="sv=2022-…&sig=…" /></div>
-        <div class="azf" data-modes="connection_string"><label>Connection string</label><input id="azConnString" type="password" placeholder="DefaultEndpointsProtocol=https;AccountName=…;AccountKey=…" /></div>
-        <div class="azf" data-modes="aad_client_secret"><label>Tenant id</label><input id="azTenantId" placeholder="00000000-0000-0000-0000-000000000000" /></div>
-        <div class="azf" data-modes="aad_client_secret"><label>Client id</label><input id="azClientId" placeholder="app (client) id" /></div>
-        <div class="azf" data-modes="aad_client_secret"><label>Client secret</label><input id="azClientSecret" type="password" placeholder="client secret value" /></div>
-        <div class="azf" data-modes="managed_identity"><label>Client id <span class="hint">(optional — user-assigned MI)</span></label><input id="azMiClientId" placeholder="leave blank for system-assigned" /></div>
-        <div class="azf" data-modes="workload_identity"><label>Tenant id</label><input id="azWorkloadTenantId" placeholder="00000000-0000-0000-0000-000000000000" /></div>
-        <div class="azf" data-modes="workload_identity"><label>Client id</label><input id="azWorkloadClientId" placeholder="app (client) id" /></div>
-        <div class="azf" data-modes="workload_identity"><label>Federated token file</label><input id="azWorkloadTokenFile" placeholder="/var/run/secrets/azure/tokens/azure-identity-token" /></div>
+        <div class="azf" data-modes="account_key"><label>Account key</label><input id="azAccountKey" type="password" placeholder="base64 shared key" title="Shared access key of the upstream Azure storage account. Saved encrypted; it is not an FSP client access key." /></div>
+        <div class="azf" data-modes="sas"><label>SAS token</label><input id="azSasToken" type="password" placeholder="sv=2022-…&sig=…" title="SAS query token only, not a full URL. It must authorize the target container/blob reads and listings and remain valid for the required access period." /></div>
+        <div class="azf" data-modes="connection_string"><label>Connection string</label><input id="azConnString" type="password" placeholder="DefaultEndpointsProtocol=https;AccountName=…;AccountKey=…" title="Complete Azure Storage connection string, saved encrypted. Its service endpoint takes precedence over Storage account, Account URL, and Endpoint suffix. Container is still configured separately." /></div>
+        <div class="azf" data-modes="aad_client_secret"><label>Tenant id</label><input id="azTenantId" placeholder="00000000-0000-0000-0000-000000000000" title="Microsoft Entra tenant/directory ID for the service principal used to read Azure storage." /></div>
+        <div class="azf" data-modes="aad_client_secret"><label>Client id</label><input id="azClientId" placeholder="app (client) id" title="Application/client ID of the service principal, not its object ID. Grant that identity access to the source storage." /></div>
+        <div class="azf" data-modes="aad_client_secret"><label>Client secret</label><input id="azClientSecret" type="password" placeholder="client secret value" title="Service-principal secret value, not the secret's ID. Saved encrypted; renew it before expiry." /></div>
+        <div class="azf" data-modes="managed_identity"><label>Client id <span class="hint">(optional — user-assigned MI)</span></label><input id="azMiClientId" placeholder="leave blank for system-assigned" title="Client ID of a user-assigned managed identity available to the FSP host. Blank selects the system-assigned identity. This is not an Azure resource ID." /></div>
+        <div class="azf" data-modes="workload_identity"><label>Tenant id</label><input id="azWorkloadTenantId" placeholder="00000000-0000-0000-0000-000000000000" title="Microsoft Entra tenant ID used to exchange the workload's federated token." /></div>
+        <div class="azf" data-modes="workload_identity"><label>Client id</label><input id="azWorkloadClientId" placeholder="app (client) id" title="Client ID of the Entra application or user-assigned identity with a matching federated identity credential and storage access." /></div>
+        <div class="azf" data-modes="workload_identity"><label>Federated token file</label><input id="azWorkloadTokenFile" placeholder="/var/run/secrets/azure/tokens/azure-identity-token" title="Path inside the FSP runtime to the projected federated token file. Enter the readable file path, not token contents; the platform must supply and rotate the token." /></div>
         <div class="actions" style="display:none;"><button class="btn ghost" id="btnSaveAzCred">Save Azure credential</button></div>
         <div class="status" id="azCredStatus"></div>
       </div>
@@ -550,7 +553,7 @@
     <div id="gcsConn" style="display:none;">
       <hr style="border:none;border-top:1px solid var(--border,#2a2a3a);margin:14px 0;" />
       <label>Authentication</label>
-      <select id="mountGcsAuthSource">
+      <select id="mountGcsAuthSource" title="adc uses Google Application Default Credentials available to the FSP process, including workload identity, an attached service account, or configured ADC. anonymous is only for publicly readable/listable buckets. No GCS key is entered or saved in this form.">
         <option value="adc">ADC / workload identity (recommended)</option>
         <option value="anonymous">Anonymous — public bucket</option>
       </select>
@@ -558,19 +561,19 @@
     </div>
 
     <div id="tokConn" style="border-top:1px solid var(--line); margin-top:12px; padding-top:10px;">
-      <div class="checkbox" style="margin:0 0 8px;"><input type="checkbox" id="mountTokOn" />
+      <div class="checkbox" style="margin:0 0 8px;"><input type="checkbox" id="mountTokOn" title="Treat the source as a Delta/Iceberg table and publish a transformed copy using column policies instead of unchanged file passthrough. Source plaintext is processed in FSP memory; source files are not changed." />
         <span><b>Tokenize this table</b> — serve a masked Delta/Iceberg copy (mask PII before it reaches Fabric)</span></div>
       <div id="tokBody" style="display:none;">
         <div class="hint" style="margin-bottom:8px;">The proxy reads the source table, applies per-column token policies in memory, and serves a tokenized copy. Source plaintext enters the proxy to be masked; it is never written to <code>config.mounts.json</code>.</div>
         <label>Source table format</label>
-        <select id="mountTokFormat"></select>
+        <select id="mountTokFormat" title="Table format already present at the configured root plus prefix. Choose a format supported by the selected backend; this is the source format, not the output format."></select>
         <div id="icebergSnapshotBox" style="display:none;">
           <label>Iceberg snapshot id <span class="hint">(optional — pin reads to this snapshot)</span></label>
-          <input id="mountSnapshotId" inputmode="numeric" placeholder="Current snapshot" />
+          <input id="mountSnapshotId" inputmode="numeric" placeholder="Current snapshot" title="Optional positive source Iceberg snapshot ID to pin reads. Blank selects the current snapshot. Only valid for Iceberg, not Delta or plain file passthrough." />
         </div>
         <div class="hint" id="mountTokFormatHint" style="margin:4px 0 8px;"></div>
         <label>Served output format</label>
-        <select id="mountTokOutput">
+        <select id="mountTokOutput" title="Format of the transformed table served by FSP. Blank selects Delta; auto mirrors the source format. Iceberg output is experimental; Delta is recommended for Fabric.">
           <option value="">Delta (default — most compatible)</option>
           <option value="auto">Auto — mirror source format</option>
           <option value="iceberg">Iceberg (experimental)</option>
@@ -582,14 +585,14 @@
         <div class="status" id="mountTokStatus"></div>
         <div id="tokKeyBox" style="display:none;">
           <label>Key / ordering column <span class="hint">(cannot be tokenized)</span></label>
-          <select id="mountTokKey"></select>
+          <select id="mountTokKey" title="Source column used as the key/ordering column for the transformed table. It must remain untransformed and cannot itself be tokenized."></select>
         </div>
         <div id="mountTokPolicy"></div>
         <div class="hint" style="margin-top:6px;">Random tokens change on every read and can't be combined with content-hash freshness.</div>
       </div>
     </div>
 
-    <div class="checkbox" style="margin:8px 0;"><input type="checkbox" id="mountReadOnly" checked disabled />
+    <div class="checkbox" style="margin:8px 0;"><input type="checkbox" id="mountReadOnly" checked disabled title="Storage mounts only list and read existing files. Clients cannot write or delete through FSP; this does not change upstream storage permissions." />
       <span>Read-only</span></div>
     <div class="actions">
       <button class="btn ghost" id="btnTestMount">Test</button>
@@ -3281,6 +3284,23 @@ function applyBackendVisibility(){
   $("azConn").style.display = isAz ? "" : "none";
   $("gcsConn").style.display = isGcs ? "" : "none";
   $("mountRootLabel").textContent = isS3 || isGcs ? "Upstream bucket" : (isAz ? "Container" : "Root path");
+  const rootHelp = isS3
+    ? "Existing bucket name in upstream S3/MinIO, for example reports-bucket. Enter only the name, not s3://, an endpoint, or a folder. This can differ from the client-facing Bucket alias."
+    : isGcs
+      ? "Existing Google Cloud Storage bucket name, for example reports-bucket. Enter only the name, not gs://, a URL, a project ID, or a folder. This can differ from the client-facing Bucket alias."
+      : isAz
+        ? "Existing Azure Blob container name, also called a filesystem in ADLS Gen2. Enter only the name, not an account, URL, or folder. FSP reads it through the Blob API."
+        : "An existing directory visible to the FSP process, such as /mnt/share or a Windows UNC path. Mount NFS/SMB in the OS first; in a container, use the path inside that container. FSP does not mount network shares.";
+  $("mountRoot").title = rootHelp;
+  $("mountRootHint").textContent = rootHelp;
+  const prefixExample = isS3
+    ? "s3://reports-bucket/reports/file.parquet"
+    : isGcs
+      ? "gs://reports-bucket/reports/file.parquet"
+      : isAz
+        ? "https://ACCOUNT.blob.core.windows.net/CONTAINER/reports/file.parquet"
+        : "/mnt/share/reports/file.parquet";
+  $("mountPrefixHint").textContent = "Prefix is relative to the source root, not a client folder. With prefix reports/, client key file.parquet reads " + prefixExample + ". Blank exposes the whole root.";
   $("mountRoot").placeholder = isS3
     ? "reports-bucket"
     : isAz

@@ -944,7 +944,8 @@ other bucket (including the DB warehouse) resolves exactly as before. Grounded i
 and [config.mounts.example.json](../config/examples/config.mounts.example.json).
 
 Turn it on with `ENABLE_STORAGE_PROXY=1` and a `config.mounts.json` (gitignored),
-or use the config-builder **Storage** tab.
+or use Config Builder **Sources > Files & object storage**. Save changes and
+restart the serving process to apply them.
 
 ### 14.1 Mount table (`config.mounts.json`)
 
@@ -963,7 +964,7 @@ or use the config-builder **Storage** tab.
     { "bucket": "blobvault", "backend": "azure", "root": "reports",
       "account": "mystorageacct", "credential": "blobvault", "read_only": true },
 
-    // Public bucket needs an explicit credential-less auth mode.
+    // Azure SDK credential chain (no stored credential id).
     { "bucket": "adls-open", "backend": "azure", "root": "public",
       "account": "opendatalake", "auth": "default", "read_only": true },
 
@@ -974,14 +975,87 @@ or use the config-builder **Storage** tab.
 }
 ```
 
-- `bucket`: the S3 bucket Fabric/clients use; must differ from `S3_BUCKET` and be
-  a valid S3 name.
-- `root`: filesystem path (`local`) / upstream bucket (`s3`) / container (`azure`) / GCS bucket (`gcs`).
-- `prefix`: optional; confine serving to a subtree (also `..`-hardened).
-- `credential`: id of an encrypted upstream credential in the store (never inline).
-- `auth`: for a credential-less mount, an explicit mode (S3: `anonymous`/`instance`;
-  Azure: `default`/`managed_identity`/`anonymous`; GCS: `adc`/`anonymous`).
-- Mounts are **read-only** in v1.
+#### Shared field definitions
+
+| UI field / JSON key | Meaning |
+|---|---|
+| Enable storage proxy / `ENABLE_STORAGE_PROXY` | Enables serving the configured mounts through FSP's S3 endpoint. Does not create cloud resources or mount OS shares. |
+| Bucket / `bucket` | Client-facing S3 bucket **alias**, for example `crosscloud` in `s3://crosscloud/file.parquet` at the FSP endpoint. It need not match the upstream bucket/container. Use a unique valid S3 bucket name, different from the database warehouse bucket (`S3_BUCKET`). |
+| Backend / `backend` | Source API: `local`, `s3`, `gcs`, or `azure`. All are presented to clients through FSP's S3 API. |
+| Root path / `root` (`local`) | Existing directory visible to the FSP process. Mount NFS/SMB in the OS first; use a container-internal path when containerized. Not a path on the administrator's browser computer. The service account needs directory traversal/list and file read permissions. |
+| Upstream bucket / `root` (`s3`, `gcs`) | Actual source bucket name only, without `s3://`, `gs://`, endpoint, or folder. GCS expects a bucket name, not a Google Cloud project ID. |
+| Container / `root` (`azure`) | Actual Blob container name, called a filesystem in ADLS Gen2. Not an account name, URL, or subdirectory. ADLS Gen2 is accessed through the Blob API. |
+| Prefix / `prefix` | Optional path **relative to the source root**. Restricts serving to that subtree and is removed from client-visible keys. Blank exposes the whole configured root. Use forward slashes; configuration normalizes surrounding slashes and adds a trailing `/`. Parent traversal is rejected. This is not a full URI, wildcard, or client-visible folder name. |
+| Credential id / `credential` | Logical ID of an encrypted upstream credential in the Manager's credential store, never a secret itself. Reuse an existing ID with secret fields blank, or provide new details when saving. GCS does not use this form's credential store. |
+| Authentication / `auth` | Explicit mode when no stored credential ID is used: S3 `instance` (AWS SDK default chain) or `anonymous`; Azure `default`, `managed_identity`, or `anonymous`; GCS `adc` or `anonymous`. Anonymous requires publicly readable/listable source data; it does not bypass FSP client authentication. |
+| Read-only / `read_only` | Mounts list/read existing files; writes and deletes through FSP are not supported. Does not alter upstream IAM or filesystem permissions. |
+
+For plain passthrough with client-facing bucket `crosscloud`, prefix `reports/`,
+and client key `file.parquet`, the source location is:
+
+| Backend | Configured root | Source read |
+|---|---|---|
+| `local` | `/mnt/share` | `/mnt/share/reports/file.parquet` |
+| `s3` | `reports-bucket` | `s3://reports-bucket/reports/file.parquet` |
+| `gcs` | `reports-bucket` | `gs://reports-bucket/reports/file.parquet` |
+| `azure` | `reports` in account `mystorageacct` | `https://mystorageacct.blob.core.windows.net/reports/reports/file.parquet` |
+
+In every case the client requests `s3://crosscloud/file.parquet` using the FSP
+endpoint, **not** `s3://crosscloud/reports/file.parquet`. These source URIs
+illustrate the mapping; enter only the root name/path and relative prefix in the
+form. A mount does not copy files into an upstream bucket named `crosscloud`.
+
+#### S3 connection and credential fields
+
+These settings govern **FSP-to-upstream** requests, not client requests to FSP.
+
+| UI field / JSON key | Meaning |
+|---|---|
+| Endpoint / `endpoint` | Upstream S3 API base URL, including scheme and optional port, without a bucket or object path. Blank uses AWS SDK endpoint resolution; set it for MinIO, Ceph, R2, or another compatible service. Not the FSP URL. |
+| Region / `region` | Upstream region for signing and endpoint selection, such as `eu-west-1`, or the compatible service's required signing region. Blank uses SDK configuration, not an unconditional `us-east-1` default. |
+| Addressing style / `addressing_style` | `path`: `endpoint/bucket/key`; `virtual`: `bucket.endpoint/key`. Blank selects `path` for a custom Endpoint, otherwise SDK `auto`. An explicit JSON value `auto` delegates selection to the SDK. |
+| Signature version / `signature_version` | Blank uses the SDK default (normally SigV4); `s3v4` selects SigV4; `s3` selects legacy SigV2. Does not change client-facing FSP signing. |
+| Verify TLS / `verify_tls` | Blank uses SDK certificate verification; `false` disables verification (unsafe for production); otherwise a CA bundle file path visible to FSP. Does not configure FSP's server certificate. |
+| Use FIPS endpoints / `use_fips` | Requests an AWS FIPS endpoint where supported. Not a claim that the deployment is FIPS compliant. |
+| Use dual-stack endpoints / `use_dualstack` | Requests upstream IPv4/IPv6 endpoint support where available; does not change FSP's listening address. |
+| Authentication | Stored credential resolves `credential`; instance/default chain resolves AWS credentials in the FSP process environment; anonymous sends unsigned requests. |
+| Auth type | Stored credential mode: `static`, `session`, `assume_role`, `web_identity`, `profile`, or `sso`. |
+| Access key / Secret key | Upstream access key ID and matching secret; not the scoped S3 keys issued to FSP clients. |
+| Session token | STS token matching temporary keys in `session` mode. Supplied session credentials expire; use a role mode for automatic refresh. |
+| Role ARN | IAM role assumed through STS. `assume_role` uses runtime AWS source credentials; `web_identity` exchanges an OIDC token. |
+| External id | Optional STS AssumeRole `ExternalId` required by some cross-account trust policies. |
+| Session name | Optional STS role session name shown in AWS audit records; blank uses FSP's default. |
+| Web identity token file | Readable OIDC token file path inside the FSP runtime, not token contents. |
+| Profile | AWS shared configuration profile available to the OS user running FSP. SSO requires a valid SDK-readable login/cache. Profiles on the browser computer are not used. |
+
+#### Azure Blob / ADLS Gen2 fields
+
+| UI field / JSON key | Meaning |
+|---|---|
+| Storage account / `account` | Account name only. Builds `https://ACCOUNT.blob.core.windows.net` unless an Account URL or connection-string credential supplies the endpoint. |
+| Account URL / `endpoint` | Full Blob service account URL, without a container or SAS token. Overrides the account/suffix URL. Use `blob`, not `dfs`, `abfs`, or `abfss`, including for ADLS Gen2. Can target Azurite or a sovereign cloud. |
+| Endpoint suffix / `endpoint_suffix` | DNS suffix used with the account name; defaults to `blob.core.windows.net`. Example: `blob.core.chinacloudapi.cn`. No scheme/account prefix. Ignored with an explicit Account URL or connection-string endpoint. |
+| Authentication | Stored credential; `default` (`DefaultAzureCredential` in FSP's runtime); `managed_identity`; or public `anonymous`. For an explicit user-assigned identity client ID use a stored `managed_identity` credential. |
+| Auth type | Stored credential mode: `account_key`, `sas`, `connection_string`, `aad_client_secret`, `managed_identity`, or `workload_identity`. |
+| Account key | Shared access key for the upstream storage account, saved encrypted. |
+| SAS token | SAS query token, not a full URL; needs read/list scope and a valid expiry for the source data. |
+| Connection string | Complete encrypted Azure Storage connection string. Its endpoint takes precedence over account, Account URL, and suffix; the container remains configured separately. |
+| Tenant id | Microsoft Entra directory ID for service-principal or workload-identity authentication. |
+| Client id (service principal) | Application/client ID, not object ID. Pair with the client-secret **value**, not the secret's ID. |
+| Client id (managed identity) | Optional user-assigned managed identity client ID available to the FSP host, not its resource ID. Blank selects system-assigned identity. |
+| Client id / Federated token file (workload identity) | Client ID of the federated application/identity and path to its projected token file inside FSP's runtime. The platform supplies/rotates the file. |
+
+Identity-based Azure access needs appropriate source data read/list permissions.
+Upstream authentication never grants clients permission to read an FSP bucket.
+
+#### Google Cloud Storage fields
+
+GCS uses the shared Bucket, Backend, Upstream bucket, Prefix, and Read-only fields.
+Authentication `adc` selects Google Application Default Credentials in the FSP
+runtime, including configured ADC, an attached service account, or workload
+identity. The identity needs source object read/list permissions. `anonymous` is
+for public data only. There is no GCS endpoint, project-ID, or service-account-key
+field in this editor, and no GCS secret is saved in `config.mounts.json`.
 
 Install the SDK for native backends: `pip install '.[s3proxy]'` (S3),
 `pip install '.[azureblob]'` (Azure), or `pip install '.[gcsproxy]'` (GCS).

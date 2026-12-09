@@ -52,7 +52,8 @@ jobs:
 
   native:
     name: native Arrow/Avro build + pyiceberg conformance
-    runs-on: ubuntu-latest
+    # The pinned Snappy port fails to compile with Ubuntu 26.04's default toolchain.
+    runs-on: ubuntu-24.04
     env:
       # Reuse prebuilt vcpkg packages across runs so Arrow/Avro are not rebuilt
       # from source every time (first run is still a heavy from-source build).
@@ -188,7 +189,7 @@ jobs:
   # is warm before this job rebuilds native_publish.
   mssql:
     name: MSSQL ODBC round-trip (non-blocking)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: native
     continue-on-error: true
     env:

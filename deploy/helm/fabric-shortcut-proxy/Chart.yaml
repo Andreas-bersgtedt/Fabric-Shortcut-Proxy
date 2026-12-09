@@ -2,6 +2,6 @@ apiVersion: v2
 name: fabric-shortcut-proxy
 description: Fabric Shortcut Proxy hybrid Kubernetes deployment
 type: application
-version: 3.2.4
-appVersion: "3.2.4"
+version: 3.2.5
+appVersion: "3.2.5"
 kubeVersion: ">=1.25.0-0"

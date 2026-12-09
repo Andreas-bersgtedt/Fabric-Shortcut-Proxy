@@ -335,6 +335,29 @@
           "properties": {
             "enabled": { "type": "boolean" },
             "operatorSecretName": { "type": "string", "minLength": 1 },
+            "forwardedAllowIps": { "type": "string", "minLength": 1 },
+            "upgrade": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled", "channel", "workflowRef", "workflowSha", "githubSecretName", "githubTokenKey"],
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "channel": { "enum": ["stable", "prerelease"] },
+                "workflowRef": { "type": "string", "maxLength": 140 },
+                "workflowSha": { "type": "string", "pattern": "^([a-f0-9]{40})?$" },
+                "githubSecretName": { "type": "string" },
+                "githubTokenKey": { "type": "string", "minLength": 1 }
+              }
+            },
+            "materializerLifecycle": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled", "timeoutSeconds"],
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "timeoutSeconds": { "type": "integer", "minimum": 1 }
+              }
+            },
             "agentPlacementConfig": {
               "type": "object",
               "additionalProperties": true

@@ -49,6 +49,19 @@ def test_pick_none_when_empty():
     assert Gateway(Registry()).pick() is None
 
 
+def test_gateway_stops_routing_new_requests_to_draining_materializer():
+    from enterprise.control.contract import ControlCommand, Drain, RegisterRequest
+
+    reg = Registry()
+    reg.register(RegisterRequest(
+        agent_id="a1", host="127.0.0.1", port=9100, os="linux", version="test",
+    ))
+    gateway = Gateway(reg)
+    assert gateway.pick() == ("127.0.0.1", 9100)
+    reg.queue_command("a1", ControlCommand(kind="drain", drain=Drain()))
+    assert gateway.pick() is None
+
+
 # ---------------------------------------------------------------------------
 # Reverse proxy (in-process ASGI upstream)
 # ---------------------------------------------------------------------------

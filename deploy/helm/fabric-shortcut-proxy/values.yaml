@@ -7,11 +7,11 @@ images:
   pullSecrets: []
   python:
     repository: fabric-shortcut-proxy-python
-    tag: "3.2.4"
+    tag: "3.2.5"
     digest: ""
   cpp:
     repository: fabric-shortcut-proxy-cpp
-    tag: "3.2.4"
+    tag: "3.2.5"
     digest: ""
   nginx:
     repository: nginx
@@ -138,6 +138,17 @@ storage:
 manager:
   enabled: true
   replicas: 1
+  forwardedAllowIps: "127.0.0.1"
+  upgrade:
+    enabled: false
+    channel: stable
+    workflowRef: ""
+    workflowSha: ""
+    githubSecretName: ""
+    githubTokenKey: token
+  materializerLifecycle:
+    enabled: false
+    timeoutSeconds: 600
   agentPlacementConfig: {}
   policyBundle:
     enabled: false

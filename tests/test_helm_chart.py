@@ -69,8 +69,132 @@ def _network_policy_names(rendered: str) -> set[str]:
     )
 
 
+def test_materializer_lifecycle_is_disabled_by_default() -> None:
+    rendered = _render()
+    assert "fsp-manager-lifecycle" not in rendered
+    assert "FSP_MATERIALIZER_LIFECYCLE_ENABLED" not in rendered
+    assert "kind: Role\n" not in rendered
+
+
+def test_software_upgrade_is_disabled_by_default() -> None:
+    rendered = _render()
+    assert "FSP_UPGRADE_ENABLED" not in rendered
+    assert "upgrade-github-token" not in rendered
+    assert "name: FSP_UPDATE_DEPLOYMENT_MODE" in rendered
+
+
+def test_software_upgrade_requires_explicit_deployment_prerequisites() -> None:
+    result = _helm("template", "fsp", str(CHART), "--set", "manager.upgrade.enabled=true",
+                   expect_success=False)
+    assert result.returncode != 0
+    assert "manager.upgrade requires" in result.stderr
+
+
+def test_software_upgrade_mounts_existing_secret_only_into_manager() -> None:
+    rendered = _render(
+        "--set", "manager.upgrade.enabled=true",
+        "--set", "cppAgent.autoscaling.enabled=false",
+        "--set-string", "manager.configBuilderEnabled=1",
+        "--set", "manager.materializerLifecycle.enabled=true",
+        "--set-string", "materializer.credentialStoreEnabled=1",
+        "--set-string", "manager.upgrade.workflowRef=refs/heads/approved",
+        "--set-string", "manager.upgrade.workflowSha=" + "a" * 40,
+        "--set-string", "manager.upgrade.githubSecretName=approved-actions-token",
+    )
+    manager = next(document for document in rendered.split("---")
+                   if "kind: Deployment\n" in document and "\n  name: fsp-manager\n" in document)
+    assert "secretName: approved-actions-token" in manager
+    assert "name: FSP_UPGRADE_ENABLED" in manager
+    assert "readOnly: true" in manager
+    for document in rendered.split("---"):
+        if document != manager:
+            assert "approved-actions-token" not in document
+            assert "name: FSP_UPGRADE_TOKEN_FILE" not in document
+
+
+def test_materializer_lifecycle_scopes_rbac_to_fixed_names_and_manager_account() -> None:
+    rendered = _render(
+        "--set", "manager.materializerLifecycle.enabled=true",
+        "--set-string", "materializer.credentialStoreEnabled=1",
+        "--set", "materializer.replicas=2",
+        "--set", "namespace.name=lifecycle-workers",
+    )
+    role = rendered.split("kind: Role\n", 1)[1].split("---", 1)[0]
+    assert 'resourceNames: ["fsp-materializer"]' in role
+    assert 'verbs: ["get"]' in role
+    assert 'verbs: ["get", "delete"]' in role
+    assert '- "fsp-materializer-0"' in role
+    assert '- "fsp-materializer-1"' in role
+    assert "fsp-materializer-2" not in role
+    assert '["list"]' not in role
+    assert "*" not in role
+    binding = rendered.split("kind: RoleBinding\n", 1)[1].split("---", 1)[0]
+    assert "name: fsp-manager-lifecycle" in binding
+    assert "namespace: lifecycle-workers" in binding
+    manager = next(
+        document for document in rendered.split("---")
+        if "kind: Deployment\n" in document and "\n  name: fsp-manager\n" in document
+    )
+    assert "serviceAccountName: fsp-manager-lifecycle" in manager
+    assert 'name: FSP_MATERIALIZER_LIFECYCLE_ENABLED\n              value: "1"' in manager
+    assert 'name: FSP_MATERIALIZER_NAMESPACE\n              value: "lifecycle-workers"' in manager
+    assert 'name: FSP_MATERIALIZER_STATEFULSET\n              value: "fsp-materializer"' in manager
+    assert 'name: FSP_MATERIALIZER_LIFECYCLE_TIMEOUT_SECONDS\n              value: "600"' in manager
+    materializer = rendered.split("kind: StatefulSet\n", 1)[1].split("---", 1)[0]
+    assert "serviceAccountName: default" in materializer
+
+
+def test_materializer_lifecycle_preserves_workload_identity_and_pull_secrets() -> None:
+    rendered = _render(
+        "--set", "manager.materializerLifecycle.enabled=true",
+        "--set-string", "materializer.credentialStoreEnabled=1",
+        "--set", "workloadIdentity.enabled=true",
+        "--set", "workloadIdentity.clientId=manager-cloud-identity",
+        "--set", "images.pullSecrets[0]=registry-auth",
+    )
+    account = rendered.split("name: fsp-manager-lifecycle", 1)[1].split("---", 1)[0]
+    assert 'azure.workload.identity/client-id: "manager-cloud-identity"' in account
+    assert 'imagePullSecrets:\n  - name: "registry-auth"' in account
+    materializer = rendered.split("kind: StatefulSet\n", 1)[1].split("---", 1)[0]
+    assert "serviceAccountName: fsp-workload" in materializer
+
+
+@pytest.mark.parametrize(("setting", "message"), [
+    ("materializer.credentialStoreEnabled=0", "credentialStoreEnabled=1"),
+    ("materializer.autoscaling.enabled=true", "fixed replica count"),
+    ("materializer.enabled=false", "materializer.enabled=true"),
+    ("manager.enabled=false", "manager.enabled=true"),
+    ("workloadIdentity.serviceAccountName=fsp-manager-lifecycle,workloadIdentity.enabled=true,workloadIdentity.clientId=test",
+     "dedicated manager ServiceAccount"),
+    ("materializer.replicas=0", r"replicas.*(?:Must be greater than or equal to 1|minimum: got 0, want 1)"),
+    ("materializer.replicas=1001", "replicas between 1 and 1000"),
+    ("manager.materializerLifecycle.timeoutSeconds=0",
+     r"timeoutSeconds.*(?:Must be greater than or equal to 1|minimum: got 0, want 1)"),
+])
+def test_materializer_lifecycle_rejects_unsafe_configuration(setting: str, message: str) -> None:
+    result = _helm(
+        "template", "fsp", str(CHART),
+        "--set", "manager.materializerLifecycle.enabled=true",
+        "--set", "materializer.credentialStoreEnabled=1",
+        "--set", "fsp.materializeMode=lazy",
+        "--set", setting,
+        expect_success=False,
+    )
+    assert result.returncode != 0
+    assert re.search(message, result.stderr)
+
+
 def test_chart_lints_with_enterprise_example() -> None:
     _helm("lint", str(CHART), "-f", str(EXAMPLE_VALUES))
+
+
+@pytest.mark.parametrize("trusted_proxies", ["127.0.0.1", "10.244.0.0/16"])
+def test_manager_renders_trusted_proxy_configuration(trusted_proxies: str) -> None:
+    rendered = _render("--set-string", f"manager.forwardedAllowIps={trusted_proxies}")
+    assert len(re.findall(r"^\s+- name: FORWARDED_ALLOW_IPS$", rendered, re.MULTILINE)) == 1
+    assert re.search(
+        rf'name: FORWARDED_ALLOW_IPS\s+value: "{re.escape(trusted_proxies)}"', rendered,
+    )
 
 
 def test_manager_binds_operator_artifact_profile() -> None:

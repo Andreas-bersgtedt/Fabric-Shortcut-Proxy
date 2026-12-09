@@ -13,6 +13,7 @@ from fabric_shortcut_proxy.runtime.artifact_store import ObjectNotFound
 COORDINATOR_KEY = ".fsp/generation-coordinator.json"
 BUILD_KEY = ".fsp/generation-build.json"
 CURRENT_KEY = "CURRENT"
+RESTART_BARRIER_KEY = ".fsp/materializer-restart-barrier.json"
 GENERATION_VERSION = 2
 PLAN_PREPARING = "PREPARING"
 PLAN_READY = "READY"
@@ -261,16 +262,19 @@ def join_generation(store, shard_count: int, *, timeout_seconds: float) -> Gener
     """
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
+        barrier = _read_json(store, RESTART_BARRIER_KEY) or {}
+        minimum_fence = int(barrier.get("minimum_fence", 0))
         build = _read_json(store, BUILD_KEY)
         lease = _read_json(store, COORDINATOR_KEY)
-        if build and lease and build.get("state") == PLAN_FAILED:
-            if (
-                build.get("generation_id") == lease.get("generation_id")
-                and int(build.get("fence", -1)) == int(lease.get("fence", -2))
-            ):
-                raise GenerationError(
-                    f"generation planning failed: {build.get('error') or 'unknown error'}"
-                )
+        if (
+            build and lease and int(lease.get("fence", 0)) >= minimum_fence
+            and build.get("state") == PLAN_FAILED
+            and build.get("generation_id") == lease.get("generation_id")
+            and int(build.get("fence", -1)) == int(lease.get("fence", -2))
+        ):
+            raise GenerationError(
+                f"generation planning failed: {build.get('error') or 'unknown error'}"
+            )
         if build and lease and build.get("state") in {
             "STAGING", PLAN_READY, "ACTIVE"
         }:
@@ -298,6 +302,7 @@ def join_generation(store, shard_count: int, *, timeout_seconds: float) -> Gener
             )
             if (
                 context.shard_count == shard_count
+                and context.fence >= minimum_fence
                 and context.generation_id == build.get("generation_id")
                 and context.lease_token == lease.get("lease_token")
                 and context.fence == int(lease.get("fence", -1))

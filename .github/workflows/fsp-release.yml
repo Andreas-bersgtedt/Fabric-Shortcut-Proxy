@@ -1,0 +1,125 @@
+name: Approved FSP release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fsp-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'Andreas-bersgtedt/Fabric-Shortcut-Proxy'
+    environment: fsp-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ github.ref_name }}
+      SOURCE_COMMIT: ${{ github.sha }}
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install release tooling
+        run: python -m pip install -e . PyYAML pytest
+      - name: Gate tag, package, chart, C++ and compatibility versions
+        id: gate
+        run: python infra/upgrade/publish.py prepare
+      - name: Test release and upgrade contracts
+        run: python -m pytest tests/test_upgrade_runner.py -q
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build enterprise Python candidate
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.python
+          load: true
+          tags: fsp-python:release-candidate
+          build-args: |
+            FSP_EXTRAS=${{ steps.gate.outputs.extras }}
+            FSP_ENTERPRISE=1
+            FSP_MODULE_PROFILE=enterprise
+            FSP_INSTALL_MSSQL_ODBC=1
+            FSP_BUILD_COMMIT=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.gate.outputs.version }}
+      - name: Build matching C++ candidate
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: agent-cpp/Dockerfile
+          load: true
+          tags: fsp-cpp:release-candidate
+          labels: |
+            org.opencontainers.image.source=https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.gate.outputs.version }}
+      - name: Verify built runtime versions and enterprise modules
+        env:
+          EXPECTED_VERSION: ${{ steps.gate.outputs.version }}
+        run: python infra/upgrade/verify_images.py
+      - name: Publish Python image by immutable digest
+        id: python
+        env:
+          VERSION: ${{ steps.gate.outputs.version }}
+        run: python infra/upgrade/push_image.py python
+      - name: Publish C++ image by immutable digest
+        id: cpp
+        env:
+          VERSION: ${{ steps.gate.outputs.version }}
+        run: python infra/upgrade/push_image.py cpp
+      - name: Attest Python image provenance
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-name: ghcr.io/andreas-bersgtedt/fabric-shortcut-proxy-python
+          subject-digest: ${{ steps.python.outputs.digest }}
+          push-to-registry: true
+      - name: Attest C++ image provenance
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-name: ghcr.io/andreas-bersgtedt/fabric-shortcut-proxy-cpp
+          subject-digest: ${{ steps.cpp.outputs.digest }}
+          push-to-registry: true
+      - name: Package compatible chart
+        run: |
+          mkdir -p dist
+          helm lint deploy/helm/fabric-shortcut-proxy
+          helm package deploy/helm/fabric-shortcut-proxy --destination dist
+      - name: Assemble reviewed upgrade manifest
+        env:
+          PYTHON_DIGEST: ${{ steps.python.outputs.digest }}
+          CPP_DIGEST: ${{ steps.cpp.outputs.digest }}
+        run: python infra/upgrade/publish.py manifest
+      - name: Attest manifest and chart provenance
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: |
+            dist/fsp-upgrade.json
+            dist/*.tgz
+      - name: Publish official release assets
+        run: python infra/upgrade/publish.py publish

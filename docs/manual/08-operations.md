@@ -19,6 +19,19 @@ Run under a dedicated low-privilege account. On Linux, wrap the launcher in a sy
 run it as a service under a gMSA or local service account
 ([installation/Windows_Deployment.md](../installation/Windows_Deployment.md)).
 
+### Check the installed version
+
+On Linux, use the same Python environment that runs the Manager or Agent:
+
+```bash
+python -c "from importlib.metadata import version; print(version('fabric-shortcut-proxy'))"
+```
+
+In the Config Builder, a System Administrator can open **Operational > System >
+Software updates** to inspect the running version, build commit, deployment mode,
+and component versions. For containers, also record the deployed image digest.
+A package version alone does not identify the source commit or prove image provenance.
+
 ### AKS stop/start and endpoint durability
 
 Stopping an AKS cluster stops the nodes and causes a service outage. Starting the same cluster
@@ -63,12 +76,113 @@ The Namespace, PVs, and PVCs use Helm's keep policy. A Helm uninstall or rollbac
 treated as infrastructure or data cleanup. See the
 [migration guide](../HELM_MIGRATION_GUIDE.md).
 
+### Apply configuration without restarting the cluster
+
+Sign in as a System Administrator, save changes, then open **Operational >
+System > Open materializer controls**. Use **Apply saved configuration** to
+restart the complete materializer cohort. No legacy admin token is required
+for an authenticated administrator.
+
+The confirmation lists targets, configuration revision, saved restart-bound
+settings, and environment overrides. Drain stops new assignments, waits for
+accepted materialization work, then gracefully recycles. Restart can also
+recover stopped workers. Applying configuration uses a generation barrier so
+snapshot followers cannot rejoin the previous table plan.
+
+Wait for **succeeded**, which requires new process/container identity, readiness,
+and re-registration. If the operation fails or is interrupted, inspect its ID
+in Manager logs before retrying. One operation runs at a time. Do not force a
+second restart while the first is waiting for in-flight work.
+
+On AKS, enable `manager.materializerLifecycle.enabled=true` and
+`materializer.credentialStoreEnabled="1"` through Helm first. This grants the
+dedicated Manager service account access only to the configured materializer
+StatefulSet/pod names. Configure its workload-identity federation/IAM binding
+and Kubernetes API network access before enabling it. Autoscaling is not
+supported with the exact-name lifecycle role; change replicas through Helm.
+
+The operation does not delete PVCs, modules, saved configuration, secrets, or
+the active published snapshot. Serving agents keep the previous image until a
+replacement is published. Environment/Helm settings cannot be changed by
+restarting a worker; Manager-only changes still require a Manager restart.
+See [Manager lifecycle controls](../MANAGER_GUIDE.md#4-control-agents-safely)
+for the API, failure states, and audit records.
+
+### Software updates
+
+Sign in as a **System Administrator** and open **Operational > System > Software
+updates**. The panel shows the running version/build, deployment mode, and
+component versions. **Check for updates** reads official GitHub releases, not
+new commits on `main`. Stable releases are the default; a deployment owner can
+explicitly enable the prerelease channel.
+
+Review the candidate's publication date and release notes before selecting
+Update. An empty release body uses a labelled link to the repository changelog
+at that release tag. Offline/rate-limited GitHub and missing release artifacts
+are reported as unavailable or blocked, not as confirmation that FSP is current.
+
+Automatic Update is opt-in and supports the fixed-replica AKS Helm deployment
+only. Other installation modes show the
+[manual deployment instructions](../../infra/fsp-demo/README.md). The deployment
+owner must first bootstrap a Manager with upgrade hooks, publish compatible
+attested images/chart and `fsp-upgrade.json`, configure a protected GitHub
+deployment environment and scoped runner, and pin the approved workflow commit.
+See [setup and permissions](../MANAGER_GUIDE.md#software-release-checks-and-approved-deployments)
+and the [runner contract](../../infra/upgrade/README.md). Existing releases without
+approved deployment artifacts cannot be installed from the portal.
+
+#### Upgrading from 3.2.4
+
+Version **3.2.5** introduces these lifecycle and software-update controls.
+The `3.2.4` release published on 2026-12-01 has no approved upgrade manifest
+and does not include the upgrade hooks.
+
+The approved deployment runner requires **3.2.5** as its minimum installed base.
+Bootstrap legacy 3.2.4 installations manually with the reviewed 3.2.5 chart and
+matching images before using the portal for a later approved release. The C++
+runtime now reports `cpp-3.2.5`; an old `cpp-1.0.0` image still produces a
+mixed-version blocker even if every pod is Ready. Deploy a verified matching
+image rather than relabelling an old one.
+See the [publishing prerequisites](../../infra/upgrade/README.md#publishing).
+
+Before approving:
+
+1. Read compatibility, module/driver requirements, migration notes, expected
+   disruption, and rollback limitations.
+2. Back up configuration, encrypted credentials and their key, user directory,
+   and persistent artifact data. Confirm you can restore them.
+3. Acknowledge the backup, type the displayed `UPDATE <version>`, and select
+   **Update**. The reviewed release expires after 15 minutes.
+4. Follow the durable operation and GitHub deployment link through preflight,
+   deployment, and verification. Reopening System resumes progress and history.
+
+The deployment drains materializers and starts a fresh snapshot generation
+before reporting all target versions/build and readiness verified. It preserves
+live Helm values, secrets, workload identity, configuration, and PVC data.
+Materialization pauses during replacement; serving availability still depends
+on the existing healthy serving replicas. Do not start another maintenance
+operation or restart the cluster while an update is active.
+
+A failed or ambiguous deployment is not a successful update. If dispatch outcome
+is unknown, refresh and inspect the protected GitHub run; the shared maintenance
+lock stays held to prevent duplicates. Recovery status distinguishes verified
+recovery from manual intervention. Do not clear the lock until the deployment
+owner proves no job can still mutate the installation. Irreversible migrations
+require a separate manual deployment; Helm rollback does not restore changed
+source data or recover lost keys.
+
 ## 8.2 Operational endpoints
 
 | Endpoint | Method | Purpose |
 |---|---|---|
 | `/healthz` | GET | Liveness; 200 while the process is up |
 | `/readyz` | GET | Readiness; 200 when the snapshot is built and the source DB is reachable, else 503 |
+| `/_manager/api/materializers` | GET | Materializer targets, configuration revision, restart-bound settings, and environment overrides |
+| `/_manager/api/materializers/operations` | POST | Start an administrator-authorized drain, restart, or saved-configuration application |
+| `/_manager/api/materializers/operation` | GET | Read the durable current lifecycle operation and its outcome |
+| `/_config/api/updates` | GET | Read administrator-only running versions, reviewed release, deployment blockers, and upgrade history |
+| `/_config/api/updates/check` | POST | Check official GitHub releases and review compatibility and release notes |
+| `/_config/api/updates/operations` | POST | Approve a reviewed upgrade; requires configured deployment integration and explicit confirmation |
 | `/metrics` | GET | Prometheus text exposition: request counts, bytes served, cache hit/miss, SQL latency |
 | `/_admin/stats` | GET | JSON metrics snapshot plus cache occupancy |
 | `/_admin/timeline?table=` | GET | Per-table Fabric read timeline: proxy time vs Fabric-side gaps |

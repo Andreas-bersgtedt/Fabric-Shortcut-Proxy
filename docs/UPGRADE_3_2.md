@@ -1,22 +1,24 @@
 # Upgrade to 3.2
 
-Version 3.2.4 adds supported, read-only BigQuery source access after a live
-certification gate. It fixes negative-key modulo handling, nested-field
-reflection, and BigQuery readiness reporting. It retains the 3.2.0 operator API
-contract, 3.2.2 GKE/GCS support, and 3.2.3 Azure Databricks Pro SQL Warehouse
-support. AWS and shared cross-cloud failover remain separate work.
+Version 3.2.5 adds administrator-session materializer lifecycle controls and
+official GitHub release checks with opt-in approved AKS deployments. It aligns
+the C++ runtime with the Python release version. It retains the 3.2.0 operator
+API contract, 3.2.2 GKE/GCS support, 3.2.3 Azure Databricks Pro SQL Warehouse
+support, and 3.2.4 read-only BigQuery support and fixes. AWS and shared
+cross-cloud failover remain separate work.
 
 ## Before upgrading
 
 - Back up the configuration and encrypted credential store using the
   [backup guidance](BACKUP_RESTORE.md). Keep the images and chart from the
   version you are upgrading from available for rollback.
-- Upgrade Lite and Enterprise together. Enterprise 3.2.4 requires exactly
-  `fabric-shortcut-proxy==3.2.4`. Roll out matching Manager, Python
+- Upgrade Lite and Enterprise together. Enterprise 3.2.5 requires exactly
+  `fabric-shortcut-proxy==3.2.5`. Roll out matching Manager, Python
   materializer, catalog, and regional-reader images.
-- The chart defaults to Python and C++ image tags `3.2.4`. Publish and verify
+- The chart defaults to Python and C++ image tags `3.2.5`. Publish and verify
   those images before deploying, or configure the intended immutable image
-  digests. The C++ serving Agent has its own versioning.
+  digests. The C++ serving Agent now reports `cpp-3.2.5` so approved releases
+  can verify a version-consistent fleet.
 - Quiesce configuration writes during a mixed-version rollout. The 3.1.0
   runtime does not enforce the new revision contract or cooperate with its
   writer lock.
@@ -49,6 +51,25 @@ separate temporary directory under the package target.
 
 ## Operator API changes
 
+### Administrator controls and manual bootstrap
+
+Version 3.2.5 adds administrator-session materializer drain/restart/apply and
+official GitHub release checks. On AKS, enable the namespaced lifecycle role
+and encrypted credential-store support before using the materializer controls.
+Behind HTTPS ingress, configure only the trusted proxy addresses for forwarded
+headers. See [operations](manual/08-operations.md#apply-configuration-without-restarting-the-cluster).
+
+Automatic deployment remains opt-in and requires attested release assets,
+protected CI, and an installed base with upgrade hooks. The approved runner's
+minimum base is 3.2.5. Bootstrap older installations manually with reviewed,
+matching chart and image digests before using the portal for a later release.
+An older `cpp-1.0.0` image still blocks a version-consistent fleet; upgrading the
+Manager alone does not resolve it. Preparing 3.2.5 does not certify a complete
+automatic-upgrade path. See
+[software updates](manual/08-operations.md#software-updates).
+
+### Configuration and error contracts
+
 Configuration reads return an `ETag`. Native save and apply requests can pass
 it in `If-Match` to reject stale writes; native requests without that header
 remain unconditional. Typed source/table requests must send
@@ -80,6 +101,6 @@ before configuring the beta workloads.
 
 Stop configuration writes, roll back the chart and matching images together,
 and verify readiness and the previous source and regional reads. Configuration
-saved by 3.2.4 is not automatically reverted; verify it against the rollback
+saved by 3.2.5 is not automatically reverted; verify it against the rollback
 version or restore the pre-upgrade backup before resuming writes. Do not assume
 that a 3.1.0 client enforces `If-Match`.

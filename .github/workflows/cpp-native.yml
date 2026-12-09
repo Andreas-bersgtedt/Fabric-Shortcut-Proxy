@@ -22,6 +22,11 @@ concurrency:
   group: cpp-native-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # The pinned vcpkg baseline includes Boost.Locale 1.91, whose source_group
+  # configuration fails with CMake 4.5 (boostorg/boost#1162).
+  NATIVE_CMAKE_VERSION: "4.4.3"
+
 jobs:
   serving-agent:
     name: serving agent Linux smoke test
@@ -47,7 +52,8 @@ jobs:
 
   native:
     name: native Arrow/Avro build + pyiceberg conformance
-    runs-on: ubuntu-latest
+    # The pinned Snappy port fails to compile with Ubuntu 26.04's default toolchain.
+    runs-on: ubuntu-24.04
     env:
       # Reuse prebuilt vcpkg packages across runs so Arrow/Avro are not rebuilt
       # from source every time (first run is still a heavy from-source build).
@@ -89,9 +95,12 @@ jobs:
       - name: Install Python readers
         run: |
           python -m pip install --upgrade pip
-          pip install pyarrow fastavro pyiceberg deltalake
+          pip install "cmake==$NATIVE_CMAKE_VERSION" pyarrow fastavro pyiceberg deltalake
 
       - name: Build native modules (vcpkg Arrow/Avro)
+        env:
+          # Use the pinned CMake on PATH instead of vcpkg's newer download.
+          VCPKG_FORCE_SYSTEM_BINARIES: "1"
         run: bash agent-cpp/native/build_native.sh
 
       # Scope the vcpkg Arrow libs to native binaries only. Exporting them into
@@ -180,7 +189,7 @@ jobs:
   # is warm before this job rebuilds native_publish.
   mssql:
     name: MSSQL ODBC round-trip (non-blocking)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: native
     continue-on-error: true
     env:
@@ -228,9 +237,11 @@ jobs:
       - name: Install Python tools
         run: |
           python -m pip install --upgrade pip
-          pip install pymssql deltalake pyarrow
+          pip install "cmake==$NATIVE_CMAKE_VERSION" pymssql deltalake pyarrow
 
       - name: Build native modules (vcpkg, cache-warm)
+        env:
+          VCPKG_FORCE_SYSTEM_BINARIES: "1"
         run: bash agent-cpp/native/build_native.sh
 
       - name: Seed MSSQL demo table (50000 rows)

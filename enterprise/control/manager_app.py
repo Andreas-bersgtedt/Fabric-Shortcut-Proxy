@@ -536,6 +536,9 @@ def create_manager_app() -> FastAPI:
         app.state.open_mirror_scheduler = om_scheduler
         yield
         log.info("manager_shutdown")
+        lifecycle = getattr(app.state, "materializer_lifecycle", None)
+        if lifecycle is not None:
+            await lifecycle.close()
         if federation_task is not None:
             federation_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -559,7 +562,7 @@ def create_manager_app() -> FastAPI:
         if gateway is not None:
             await gateway.aclose()
 
-    app = FastAPI(title="Fabric Shortcut Proxy: Manager", version="3.2.4", lifespan=lifespan)
+    app = FastAPI(title="Fabric Shortcut Proxy: Manager", version="3.2.5", lifespan=lifespan)
     app.state.registry = registry
     app.state.supervisors = supervisors
     app.state.lease = lease
@@ -933,11 +936,22 @@ def create_manager_app() -> FastAPI:
     # /_manager routes are not shadowed by the gateway's /{bucket} route.
     if config.ENABLE_ADMIN_UI:
         from enterprise.control.admin import create_admin_router
+        from enterprise.control.kubernetes_lifecycle import KubernetesMaterializers
+        from enterprise.control.lifecycle import MaterializerLifecycle
+
+        lifecycle = MaterializerLifecycle(
+            registry, supervisors, store,
+            external=KubernetesMaterializers.from_environment(),
+            leadership_check=_require_active_leader,
+            timeout=float(os.environ.get("FSP_MATERIALIZER_LIFECYCLE_TIMEOUT_SECONDS", "600")),
+        )
+        app.state.materializer_lifecycle = lifecycle
         app.include_router(create_admin_router(
             registry, supervisors, gateway=gateway, token=config.ADMIN_TOKEN,
             scale=_scale_fleet, shutdown=_shutdown_manager,
             leadership_check=_require_active_leader,
             rolling_event=_record_rolling_event,
+            lifecycle=lifecycle,
         ))
 
     # Phase 5.1: config builder (read current config + push changes) on the Manager,
@@ -945,6 +959,24 @@ def create_manager_app() -> FastAPI:
     # from the gateway catch-all (see enterprise.control.gateway._RESERVED_PREFIXES).
     if config.ENABLE_CONFIG_BUILDER:
         from fabric_shortcut_proxy.configbuilder.router import router as config_builder_router
+        from fabric_shortcut_proxy.updates.service import Settings, Updates
+
+        def _component_versions():
+            return [*Updates._local_components(), *[
+                {
+                    "name": row["agent_id"], "version": row["version"], "build": None,
+                    "ready": registry.is_alive(row["agent_id"]) and not row["draining"],
+                }
+                for row in registry.list_public()
+                if registry.is_alive(row["agent_id"])
+            ]]
+
+        app.state.software_updates = Updates(
+            store, settings=Settings.environment(), components=_component_versions,
+            leadership_check=_require_active_leader,
+            lifecycle_available=getattr(app.state, "materializer_lifecycle", None) is not None
+            and app.state.materializer_lifecycle.external is not None,
+        )
         app.include_router(config_builder_router)
 
     # The re-identification endpoint is intentionally absent unless both its

@@ -951,6 +951,34 @@
     <h2>System configuration</h2>
     <div class="hint">Review the effective value and source for every setting. Changed values are highlighted before you apply them; each setting identifies whether it applies immediately or after restart.</div>
 
+    <div id="softwareUpdatePanel" data-requires-permission="system.admin" style="margin:12px 0; padding:10px 12px; border:1px solid var(--line); border-radius:8px;">
+      <h3>Software updates</h3>
+      <div id="softwareVersion" class="hint">Running version has not been loaded.</div>
+      <div id="softwareComponents"></div>
+      <div class="actions">
+        <button class="btn primary" id="btnCheckUpdates" type="button">Check for updates</button>
+        <button class="btn ghost" id="btnRefreshUpdates" type="button">Refresh progress</button>
+        <a id="softwareManual" class="btn ghost" target="_blank" rel="noopener noreferrer">Manual upgrade instructions</a>
+      </div>
+      <div id="softwareUpdateStatus" class="status" role="status" aria-live="polite">Update availability has not been checked.</div>
+      <div id="softwareRelease" hidden>
+        <h4 id="softwareReleaseTitle"></h4>
+        <a id="softwareReleaseNotes" target="_blank" rel="noopener noreferrer">Read release notes before updating</a>
+        <pre id="softwareNotesPreview" style="white-space:pre-wrap; max-height:220px; overflow:auto;"></pre>
+        <pre id="softwareCompatibility" style="white-space:pre-wrap;"></pre>
+        <div id="softwareUpdateBlocks" class="hint"></div>
+        <label><input id="softwareBackupConfirmed" type="checkbox" /> I have a current encrypted configuration/credential backup and a recovery plan, including artifact/PVC snapshots where required. I have reviewed migration and rollback limitations.</label>
+        <div class="tablebar" style="margin-top:8px;">
+          <input id="softwareUpdateConfirmation" type="text" autocomplete="off" placeholder="Type UPDATE followed by the target version" aria-label="Confirm target version" />
+          <button class="btn primary" id="btnDeployUpdate" type="button" disabled>Update to reviewed release</button>
+        </div>
+      </div>
+      <div id="softwareOperation" class="status" role="status" aria-live="polite"></div>
+      <a id="softwareDeploymentLink" target="_blank" rel="noopener noreferrer" hidden>Open approved deployment run</a>
+      <h4>Upgrade history</h4>
+      <div id="softwareHistory" class="hint">No upgrade history loaded.</div>
+    </div>
+
     <div id="modulePanel" style="margin:12px 0; padding:10px 12px; border:1px solid var(--line); border-radius:8px;">
       <b>Optional modules</b>
       <div class="hint">Choose the capabilities this deployment should install next. Package changes require a controlled install and restart; this panel does not run pip.</div>
@@ -996,6 +1024,13 @@
       <button class="btn primary" id="btnScale">Apply live</button>
       <button class="btn ghost" id="btnSaveFleetSize">Save to config.json</button>
       <span class="status" id="scaleStatus" style="display:inline; margin-left:8px;"></span>
+    </div>
+
+    <div data-requires-permission="system.admin" style="margin:12px 0; padding:10px 12px; border:1px solid var(--line); border-radius:8px;">
+      <b>Materializer configuration and lifecycle</b>
+      <div class="hint">After saving table, masking, tokenization, or source changes, use the Manager's materializer controls to drain, restart, or apply saved configuration. Your System Administrator session is sufficient; no legacy admin token is needed. The controls show target confirmation, configuration revision, progress, and failures.</div>
+      <div class="hint">Drain waits for current materialization work and gracefully recycles. Applying configuration restarts the full cohort. Environment and Helm overrides require a deployment change; restarting workers cannot change them. Manager-only settings still require the Manager restart below.</div>
+      <a class="btn primary" href="/_manager#materializers" style="display:inline-block; margin-top:8px;">Open materializer controls</a>
     </div>
 
     <div id="managerRestartPanel" style="margin:12px 0; padding:10px 12px; border:1px solid var(--line); border-radius:8px;">
@@ -5070,6 +5105,180 @@ $("liveSearch").addEventListener("input", renderLive);
 $("btnReloadLive").onclick = loadCurrent;
 $("btnSaveLive").onclick = saveLive;
 $("btnApplyLive").onclick = applyLive;
+let softwareUpdateState = null;
+let softwareUpdateTimer = null;
+
+function softwareLink(element, value){
+  if(!value){ element.hidden=true; element.removeAttribute("href"); return; }
+  const url=new URL(value);
+  if(url.protocol!=="https:"||url.hostname!=="github.com"||
+     !url.pathname.toLowerCase().startsWith("/andreas-bersgtedt/fabric-shortcut-proxy/")){
+    throw new Error("Update service returned an untrusted release or deployment link.");
+  }
+  element.href=url.href;
+  element.hidden=false;
+}
+
+function softwareDate(value){
+  return value ? new Date(value*1000).toLocaleString() : "not finished";
+}
+
+async function softwareRequest(suffix="", options={}){
+  const response=await fetch("/_config/api/updates"+suffix, {cache:"no-store", ...options});
+  const data=await response.json();
+  if(!response.ok){
+    const detail=data.detail;
+    throw new Error(typeof detail==="string" ? detail :
+      detail?.reasons?.join(" ") || detail?.message || data.error || `HTTP ${response.status}`);
+  }
+  return data;
+}
+
+function updateSoftwareConfirmation(){
+  const candidate=softwareUpdateState?.candidate;
+  const operation=softwareUpdateState?.operation;
+  const active=["queued","draining","restarting","waiting_ready"].includes(operation?.status);
+  $("btnDeployUpdate").disabled=!candidate || active ||
+    softwareUpdateState.block_reasons.length>0 || !$("softwareBackupConfirmed").checked ||
+    $("softwareUpdateConfirmation").value!==`UPDATE ${candidate.version}` ||
+    Date.now()/1000 > (softwareUpdateState.check.expires_at||0);
+}
+
+function renderSoftwareUpdates(data){
+  if(softwareUpdateState?.check?.id!==data.check.id){
+    $("softwareBackupConfirmed").checked=false;
+    $("softwareUpdateConfirmation").value="";
+  }
+  softwareUpdateState=data;
+  const current=data.current;
+  $("softwareVersion").textContent=`Running FSP ${current.version}; build ${current.build||"not reported"}; deployment ${current.deployment_mode}.`;
+  const components=$("softwareComponents"); components.replaceChildren();
+  for(const component of current.components){
+    const row=document.createElement("div"); row.className="hint";
+    row.textContent=`${component.name}: ${component.version||"version unknown"}; build ${component.build||"not reported"}; ${component.ready?"ready":"not ready"}`;
+    components.appendChild(row);
+  }
+  if(current.mixed_versions||current.unknown_versions||!current.ready){
+    const warning=document.createElement("div"); warning.className="status err";
+    warning.textContent="Component versions are mixed, unknown, or not all ready. Automatic deployment requires a consistent healthy baseline.";
+    components.appendChild(warning);
+  }
+  softwareLink($("softwareManual"), data.manual_url);
+  const checked=data.check.checked_at ? ` Checked ${softwareDate(data.check.checked_at)}; channel ${data.check.channel}.` : "";
+  $("softwareUpdateStatus").textContent=(data.check.message||"Update availability has not been checked.")+checked;
+  $("softwareUpdateStatus").className="status"+(data.check.state==="unavailable"?" err":"");
+  $("softwareRelease").hidden=!data.candidate;
+  if(data.candidate){
+    const candidate=data.candidate;
+    $("softwareReleaseTitle").textContent=`Approved channel release ${candidate.version}, published ${candidate.published_at||"date unavailable"}`;
+    softwareLink($("softwareReleaseNotes"), candidate.notes_url);
+    $("softwareReleaseNotes").textContent=candidate.notes_source==="repository_changelog"
+      ? "No release notes were published. Read repository changelog (fallback)."
+      : "Read release notes before updating";
+    $("softwareNotesPreview").textContent=candidate.notes||"Release notes are absent; use the clearly identified changelog fallback above.";
+    const compatibility=candidate.manifest?.compatibility;
+    $("softwareCompatibility").textContent=compatibility
+      ? `Current: ${current.version}\nTarget: ${candidate.version} (${candidate.manifest.source_commit})\n`+
+        `Minimum supported current version: ${compatibility.minimum_version}\n`+
+        `Migration requirements: ${compatibility.migrations}\n`+
+        `Expected disruption: ${compatibility.disruption}\n`+
+        `Rollback limitations: ${compatibility.rollback}\n`+
+        "The approved deployment runner verifies provenance, live modules/drivers, configuration and keys before rollout."
+      : "This release has no validated deployment contract. Update is unavailable.";
+    $("softwareUpdateBlocks").textContent=data.block_reasons.length
+      ? "Update blocked: "+data.block_reasons.join(" ") : "Ready for explicit approval. No files are hot-patched in running containers.";
+    $("softwareUpdateConfirmation").placeholder=`Type UPDATE ${candidate.version}`;
+  }else if(data.block_reasons.length){
+    $("softwareUpdateStatus").textContent+=" "+data.block_reasons.join(" ");
+  }
+  const operation=data.operation;
+  $("softwareOperation").className="status"+(operation.status==="failed"||data.sync_error?" err":"");
+  $("softwareOperation").textContent=operation.id
+    ? `${operation.action} ${operation.previous_version} -> ${operation.target_version}: ${operation.phase} (${operation.status}). `+
+      `Requested by ${operation.actor} at ${softwareDate(operation.started_at)}. `+
+      (operation.error||"")+(operation.rollback?" "+operation.rollback:"")
+    : "No software upgrade operation has been started.";
+  if(data.sync_error) $("softwareOperation").textContent+=" Progress could not be refreshed: "+data.sync_error;
+  softwareLink($("softwareDeploymentLink"), operation.deployment_reference);
+  const history=$("softwareHistory"); history.replaceChildren();
+  for(const entry of data.history){
+    const row=document.createElement("div"); row.style.marginBottom="10px";
+    const details=document.createElement("div");
+    details.textContent=`${entry.previous_version} (${entry.previous_build||"build not reported"}) -> `+
+      `${entry.target_version} (${entry.target_build}); ${entry.actor}; `+
+      `${softwareDate(entry.started_at)} to ${softwareDate(entry.finished_at)}; ${entry.status}. `+
+      (entry.rollback||"");
+    row.appendChild(details);
+    for(const [label,url] of [["Release notes",entry.release_notes_url],["Deployment run",entry.deployment_reference]]){
+      if(!url) continue;
+      const link=document.createElement("a"); link.textContent=label; link.target="_blank";
+      link.rel="noopener noreferrer"; link.style.marginRight="12px"; softwareLink(link,url); row.appendChild(link);
+    }
+    history.appendChild(row);
+  }
+  if(!data.history.length) history.textContent="No software upgrades have been recorded.";
+  updateSoftwareConfirmation();
+  clearTimeout(softwareUpdateTimer);
+  if(["queued","draining","restarting","waiting_ready"].includes(operation.status)){
+    softwareUpdateTimer=setTimeout(loadSoftwareUpdates, 5000);
+  }
+}
+
+async function loadSoftwareUpdates(){
+  if(!state.permissions.has("system.admin")) return;
+  try{ renderSoftwareUpdates(await softwareRequest()); }
+  catch(error){
+    $("softwareUpdateStatus").textContent="Update status unavailable: "+error.message;
+    $("softwareUpdateStatus").className="status err";
+    $("btnDeployUpdate").disabled=true;
+    if(softwareUpdateState?.operation?.id) softwareUpdateTimer=setTimeout(loadSoftwareUpdates,10000);
+  }
+}
+
+async function checkSoftwareUpdates(){
+  $("btnCheckUpdates").disabled=true;
+  $("btnDeployUpdate").disabled=true;
+  $("softwareUpdateStatus").textContent="Checking the official GitHub release channel...";
+  try{
+    renderSoftwareUpdates(await softwareRequest("/check", {
+      method:"POST", headers:{"X-FSP-Operation":"software-upgrade"},
+    }));
+  }catch(error){
+    $("softwareUpdateStatus").textContent="Update check failed: "+error.message;
+    $("softwareUpdateStatus").className="status err";
+  }finally{ $("btnCheckUpdates").disabled=false; }
+}
+
+async function deploySoftwareUpdate(){
+  const candidate=softwareUpdateState?.candidate;
+  if(!candidate||$("btnDeployUpdate").disabled) return;
+  const reviewId=softwareUpdateState.check.id;
+  const confirmation=$("softwareUpdateConfirmation").value;
+  if(!confirm(`Deploy FSP ${candidate.version} using the approved workflow?\n\n`+
+    "Manager and materializers will restart. Configuration, credentials and PVC data must be preserved. "+
+    "See the reviewed release notes and rollback limitations before continuing.")) return;
+  $("btnDeployUpdate").disabled=true;
+  try{
+    const operation=await softwareRequest("/operations", {
+      method:"POST", headers:{"Content-Type":"application/json","X-FSP-Operation":"software-upgrade"},
+      body:JSON.stringify({review_id:reviewId,confirmation,backup_confirmed:$("softwareBackupConfirmed").checked}),
+    });
+    $("softwareOperation").textContent=`Upgrade ${operation.id} accepted. Refresh progress after Manager reconnects.`;
+    await loadSoftwareUpdates();
+  }catch(error){
+    const message="Upgrade request failed or its outcome is unknown: "+error.message+
+      " Refresh progress before attempting another deployment.";
+    await loadSoftwareUpdates();
+    $("softwareOperation").textContent=message+" "+$("softwareOperation").textContent;
+    $("softwareOperation").className="status err";
+  }
+}
+
+$("btnCheckUpdates").onclick=checkSoftwareUpdates;
+$("btnRefreshUpdates").onclick=loadSoftwareUpdates;
+$("btnDeployUpdate").onclick=deploySoftwareUpdate;
+$("softwareUpdateConfirmation").oninput=updateSoftwareConfirmation;
+$("softwareBackupConfirmed").onchange=updateSoftwareConfirmation;
 $("btnApplySettings").onclick = applySettings;
 $("btnSaveSettings").onclick = saveSettings;
 $("btnScale").onclick = applyScale;
@@ -5112,7 +5321,7 @@ async function initializeProtectedState(){
   await Promise.all([
     loadSettings(), loadTokenizationKeyReferences(), loadTokenizationKeys(),
     loadTokenizationPolicies(), loadReidentificationMappings(), loadMounts(),
-    loadAccessKeys(), loadBuilderBootstrap(), loadCurrent(), loadModules(),
+    loadAccessKeys(), loadBuilderBootstrap(), loadCurrent(), loadModules(), loadSoftwareUpdates(),
   ]);
   renderOverview();
   omInit();

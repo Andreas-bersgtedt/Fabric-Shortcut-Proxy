@@ -109,6 +109,8 @@ def _permission(path: str, method: str) -> str | None:
         return "security.metadata.read" if method in {"GET", "HEAD"} else "security.credentials.admin"
     if path.startswith("/_config/api/reidentification/mappings"):
         return "system.admin"
+    if path == "/_config/api/updates" or path.startswith("/_config/api/updates/"):
+        return "system.admin"
     if any(path.startswith(f"/_config/api/{prefix}") for prefix in (
         "credentials", "s3-credentials", "azure-credentials", "access-keys",
         "backup", "restore",

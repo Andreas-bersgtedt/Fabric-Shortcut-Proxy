@@ -21,6 +21,17 @@ _REALM = "Fabric Shortcut Proxy Manager"
 _INTERNAL_MONITOR_HEADER = "x-fsp-internal-monitor"
 
 
+def require_same_origin(request: Request) -> None:
+    from fastapi import HTTPException
+
+    origin = request.headers.get("origin")
+    if (
+        request.headers.get("sec-fetch-site") == "cross-site"
+        or (origin and origin.rstrip("/") != str(request.base_url).rstrip("/"))
+    ):
+        raise HTTPException(403, "same-origin operator request required")
+
+
 def internal_monitor_ok(request: Request) -> bool:
     """True if the Manager's fleet-scrape presented a valid shared token.
 

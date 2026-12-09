@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.2.5] - 2026-12-08
+
+### Added
+
+- Added System Administrator session controls to drain, restart, and apply saved
+  configuration to materializers without a legacy admin token
+  ([#199](https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/issues/199)).
+  AKS uses a namespaced, exact-name lifecycle role and coordinated generation barriers.
+- Added official GitHub release checks, release-note links, reviewed approvals,
+  durable maintenance history, and opt-in AKS deployment integration
+  ([#200](https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/issues/200)).
+  Deployment requires approved, attested images/chart and a protected CI runner;
+  discovery alone does not enable Update.
+
+### Changed
+
+- Aligned Lite, Enterprise, Manager, Python Agent, Helm chart/image defaults,
+  and C++ runtime versions to 3.2.5. The C++ runtime now reports `cpp-3.2.5`
+  for full-fleet release verification; its read-only serving scope is unchanged.
+
+### Fixed
+
+- Resolved registered materializer IDs to their actual Kubernetes pod names
+  before lifecycle operations.
+- Honored explicitly trusted forwarded proxies when checking the origin of
+  administrator requests behind HTTPS ingress.
+
+### Validation
+
+- Passed 323 release-metadata, documentation, update-service, deployment-runner,
+  lifecycle, proxy, generation, fleet-version, and Helm regression tests.
+- Built the Windows C++ Agent and verified `--version` reports `cpp-3.2.5`.
+- Deployed the maintenance implementation before the 3.2.5 version alignment
+  to the AKS demo: all nine pods were
+  Ready, a fresh snapshot generation was ACTIVE and published, and 18 live HTTPS
+  checks passed. Saved configuration, credentials, encryption keys, live Helm
+  settings other than the intended Python image, and PVC identities were preserved.
+- Automatic release deployment was not exercised. The published `3.2.4` release
+  has no approved upgrade manifest; CI setup is still required. The unchanged
+  demo C++ image still reports `cpp-1.0.0` and produces a mixed-version blocker
+  until replaced with a verified matching image. This is not validation of the
+  final 3.2.5 images.
+  The approved runner's minimum base remains 3.2.5; see
+  [publishing prerequisites](../infra/upgrade/README.md#publishing).
+
 ## [3.2.4] - 2026-12-01
 
 ### Changed
@@ -952,7 +997,8 @@ data appear as shortcut-readable table objects in Microsoft Fabric.
 - **Manager/Agent** control plane: table/snapshot registry, agent supervisor,
   gateway round-robin, heartbeats, leader-lease HA, rolling restart, retention GC.
 
-[Unreleased]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/3.2.4...HEAD
+[Unreleased]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/v3.2.5...HEAD
+[3.2.5]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/3.2.4...v3.2.5
 [3.2.4]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/3.2.3...3.2.4
 [3.2.3]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/3.2.2...3.2.3
 [3.2.2]: https://github.com/Andreas-bersgtedt/Fabric-Shortcut-Proxy/compare/3.2.1...3.2.2

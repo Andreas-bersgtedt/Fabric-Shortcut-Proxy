@@ -59,6 +59,18 @@ def test_new_coordinator_fences_prior_generation():
     assert join_generation(store, 3, timeout_seconds=0.1) == current
 
 
+def test_restart_barrier_rejects_old_plan_until_coordinator_restarts():
+    from fabric_shortcut_proxy.runtime.generation import RESTART_BARRIER_KEY
+
+    store = MemoryStore()
+    prior = acquire_generation(store, 2)
+    store.put(RESTART_BARRIER_KEY, json.dumps({"minimum_fence": prior.fence + 1}).encode())
+    with pytest.raises(TimeoutError):
+        join_generation(store, 2, timeout_seconds=0.01)
+    current = acquire_generation(store, 2)
+    assert join_generation(store, 2, timeout_seconds=0.1) == current
+
+
 def test_join_rejects_stale_build_record():
     store = MemoryStore()
     stale = acquire_generation(store, 2)

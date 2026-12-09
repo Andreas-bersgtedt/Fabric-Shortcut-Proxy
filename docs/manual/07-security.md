@@ -77,6 +77,16 @@ The Manager operator surfaces use HTTP Basic authentication when
 file or secret store. This covers `/_manager`, `/_config`, `/_monitor`, `/agents`,
 and Manager control routes. Health and readiness probes remain open.
 
+Materializer drain, restart, and saved-configuration application require
+`system.admin`. Local, OIDC, and Entra administrator sessions do not also need
+the legacy `ADMIN_TOKEN`; readers and configuration operators cannot run these
+actions. Cross-origin session mutations are rejected, and the operations API
+requires `X-FSP-Operation: materializer-lifecycle`. A configured
+`X-Admin-Token` remains an explicit script/break-glass credential, subject to
+the deployment's outer authentication. Never include it in browser URLs.
+The Manager records actor, scope, configuration revision, timestamps, and outcome
+without recording credentials or tokenization keys.
+
 Cross-origin browser requests are disabled by default. Set
 `CORS_ALLOWED_ORIGINS` to a comma-separated list of exact origins when serving a
 UI from another host, port, or protocol. CORS only permits the browser request;

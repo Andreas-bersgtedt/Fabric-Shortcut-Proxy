@@ -1,0 +1,11 @@
+{
+  "minimum_version": "3.2.5",
+  "configuration_schema": 1,
+  "supported_profiles": ["enterprise"],
+  "modules": ["postgres", "oracle", "redshift", "teradata", "impala", "s3proxy", "azureblob", "keyvault", "onelake", "objectstore", "reidentification", "credentials"],
+  "drivers": ["sqlite", "mssql", "postgresql", "oracle", "redshift", "teradata", "impala", "bigquery", "databricks"],
+  "irreversible_migrations": false,
+  "migrations": "Image-only upgrade. Configuration schema 1 is unchanged; no data migration is performed.",
+  "rollback": "Helm rollback to the recorded revision, then restore the original materializer replica count. The generation barrier is retained.",
+  "disruption": "Materializers drain and stop before the generation barrier. Manager and serving pods roll; requests can be interrupted."
+}

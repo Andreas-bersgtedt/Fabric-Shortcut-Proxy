@@ -43,7 +43,7 @@ from fabric_shortcut_proxy.parquet.generator import rows_to_parquet
 from fabric_shortcut_proxy.planner.split_planner import build_split_query
 from fabric_shortcut_proxy.s3.xml_responses import error_response, list_buckets_response, list_objects_v2_response
 from fabric_shortcut_proxy.observability.logging import get_logger
-from fabric_shortcut_proxy.observability import metrics
+from fabric_shortcut_proxy.observability import governance, metrics
 from fabric_shortcut_proxy.observability import querystats
 
 log = get_logger(__name__)
@@ -758,6 +758,10 @@ async def get_object(
             media_type="application/xml",
         )
 
+    lineage = governance.split_assignments(split)
+    generation = governance.split_generation(split) if lineage else ""
+    governance.observe_delivery(request, lineage, generation)
+    operation = governance.opaque_id(str(split.split_index)) if lineage else ""
     _t_data0 = time.perf_counter()
     # Check Parquet cache
     cached_parquet = cache.get_parquet(key)
@@ -782,11 +786,14 @@ async def get_object(
                                              connection=split.table.connection_id)
             _sql_ms = (time.perf_counter() - _t_sql0) * 1000.0
             _t_gen0 = time.perf_counter()
+            from fabric_shortcut_proxy.runtime.materializer import _apply_arrow_fallback
+
             parquet_bytes = rows_to_parquet(
-                rows, split_index=split.split_index, columns=split.table.schema
+                _apply_arrow_fallback(rows, split), split_index=split.split_index, columns=split.table.schema
             )
             _gen_ms = (time.perf_counter() - _t_gen0) * 1000.0
     except SourceUnavailable as exc:
+        governance.record_publication(lineage, generation, operation, success=False)
         log.error("source_unavailable", key=key, error=str(exc))
         metrics.inc_counter("source_unavailable_total")
         return FastAPIResponse(
@@ -799,11 +806,15 @@ async def get_object(
             media_type="application/xml",
             headers={"Retry-After": "5"},
         )
+    except Exception:
+        governance.record_publication(lineage, generation, operation, success=False)
+        raise
 
     metrics.inc_counter("parquet_generations_total")
     cache.put_parquet(key, parquet_bytes)
     split.content_hash = hashlib.sha256(parquet_bytes).hexdigest()
     split.s3_etag = hashlib.md5(parquet_bytes, usedforsecurity=False).hexdigest()
+    governance.record_publication(lineage, generation, operation, rows=len(rows))
     querystats.record_query(
         table=split.table.name, split_index=split.split_index,
         sql_ms=_sql_ms, gen_ms=_gen_ms, total_ms=(time.perf_counter() - _t_data0) * 1000.0,

@@ -117,6 +117,57 @@ async def test_materialize_is_content_deterministic(monkeypatch):
         assert s.object_key.endswith(".parquet")
 
 
+async def test_content_refresh_materializes_protected_columns_before_hashing(monkeypatch):
+    from dataclasses import replace
+    from io import BytesIO
+
+    import pyarrow.parquet as pq
+
+    from fabric_shortcut_proxy.cache.lru_cache import peek_parquet
+    from fabric_shortcut_proxy.tokenization.policy import TokenizationPolicy
+
+    monkeypatch.setattr(config, "TOKENIZATION_FALLBACK", "arrow")
+    monkeypatch.setenv("FSP_TOKENIZATION_KEY_EXAMPLE_V1", "synthetic-test-key")
+    raw = "1234567890123456"
+    await _write_rows([(1, raw, 1.0)])
+    mask = TokenizationPolicy.from_dict({
+        "policy_id": "display", "kind": "static_mask", "visible_suffix": 4,
+    })
+    token = TokenizationPolicy.from_dict({
+        "policy_id": "match", "kind": "partial_token", "key_ref": "example-v1",
+        "segment_drop_suffix": 4,
+    })
+    table = _table()
+    table.schema = [
+        _SCHEMA[0],
+        *[
+            ColumnDef(index, policy.policy_id, "string", source="name",
+                      transform=policy.to_legacy_transform(), policy_id=policy.policy_id,
+                      policy_version=policy.policy_version)
+            for index, policy in enumerate((mask, token), start=2)
+        ],
+    ]
+    first = await freshness.materialize_table(table, _BUCKET, _PREFIX)
+    rows = []
+    for split in first.splits:
+        data = peek_parquet(split.object_key)
+        assert data is not None
+        assert raw[:12].encode() not in data
+        rows.extend(pq.read_table(BytesIO(data)).to_pylist())
+    assert rows == [{
+        "id": 1, "display": "************3456",
+        "match": token.apply_segment(raw, key="synthetic-test-key"),
+    }]
+    again = await freshness.materialize_table(table, _BUCKET, _PREFIX)
+    assert again.snapshot_id == first.snapshot_id
+    rotated = replace(token, policy_version=2)
+    table.schema[-1] = replace(
+        table.schema[-1], transform=rotated.to_legacy_transform(), policy_version=2,
+    )
+    changed = await freshness.materialize_table(table, _BUCKET, _PREFIX)
+    assert changed.snapshot_id != first.snapshot_id
+
+
 async def test_materialize_reuses_pinned_content_addressed_bytes():
     import fabric_shortcut_proxy.cache.lru_cache as _cache
     await _write_rows([(1, "a", 1.0), (2, "b", 2.0)])

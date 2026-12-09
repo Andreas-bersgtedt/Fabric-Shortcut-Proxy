@@ -40,6 +40,7 @@ duplicating it.
 | 13 | [Open Mirroring](13-open-mirroring.md) | Landing-zone targets, change tracking, recovery, retention, and operations |
 | 14 | [Tokenization policies](14-tokenization-policies.md) | Central policy lifecycle, key references, assignments, rotation, and UAT |
 | 15 | [Audited re-identification](15-reidentification.md) | Optional Auditor lookup, mappings, audit, quotas, rollback, and UAT |
+| 16 | [Tokenization governance](16-tokenization-governance.md) | Assignment inventory, publication and delivery reporting, audit retention, and export |
 
 ## How to use this manual
 
@@ -52,6 +53,7 @@ duplicating it.
 - **Open Mirroring:** chapter 13.
 - **Tokenizing columns:** chapter 14, then chapter 7 for security controls.
 - **Re-identification:** chapter 15, then chapter 7 for identity and audit controls.
+- **Reporting on tokenized datasets:** chapter 16.
 - **Tuning or scaling:** chapters 2 and 8.
 - **Enterprise AKS:** chapter 4, then the [AKS automation runbook](../../infra/fsp-demo/README.md).
 - **Migrating from Kustomize:** [HELM_MIGRATION_GUIDE.md](../HELM_MIGRATION_GUIDE.md).

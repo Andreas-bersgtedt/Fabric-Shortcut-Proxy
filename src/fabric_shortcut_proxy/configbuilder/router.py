@@ -1078,7 +1078,7 @@ async def bootstrap_builder() -> JSONResponse:
                     "action": (
                         "durable_token"
                         if column.transform and column.transform.kind == "deterministic_hash"
-                        else "random_token"
+                        else column.transform.kind if column.transform else "keep"
                     ),
                     "policy_id": column.policy_id,
                 }
@@ -1450,7 +1450,7 @@ def _open_mirror_targets_payload() -> list[dict]:
                 "action": (
                     "durable_token"
                     if column.transform and column.transform.kind == "deterministic_hash"
-                    else "random_token"
+                    else column.transform.kind if column.transform else "keep"
                 ),
                 "policy_id": column.policy_id,
             }
@@ -2726,7 +2726,12 @@ def _serialize_object_store_columns(cols) -> list[dict]:
                       "type": c.iceberg_type, "nullable": c.nullable}
         if c.source and c.source != c.name:
             item["source"] = c.source
-        if c.transform:
+        if c.policy_id and c.transform:
+            item["tokenization"] = {
+                "action": "durable_token" if c.transform.kind == "deterministic_hash" else c.transform.kind,
+                "policy_id": c.policy_id,
+            }
+        elif c.transform:
             t: dict = {"kind": c.transform.kind}
             if c.transform.key_ref:
                 t["key_ref"] = c.transform.key_ref

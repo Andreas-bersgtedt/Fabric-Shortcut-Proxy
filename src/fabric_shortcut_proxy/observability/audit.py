@@ -13,6 +13,7 @@ DB→Iceberg serving path is unaffected.
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 import time
 from collections import deque
@@ -32,6 +33,13 @@ _buf: deque[dict] = deque(maxlen=512)
 _fh_lock = threading.Lock()
 _fh = None
 _fh_path = ""
+_governance: deque[dict] = deque(maxlen=_buf.maxlen)
+_governance_health = {
+    "events_evicted": 0, "sink_failures": 0, "lineage_truncated": 0,
+    "events_recorded": 0, "collection_time_ms": 0.0, "missing_lineage": 0,
+    "publication_collection_time_ms": 0.0, "delivery_collection_time_ms": 0.0,
+}
+_GOVERNANCE_FILE_TAIL_BYTES = 4 * 1024 * 1024
 
 
 class AuditUnavailable(RuntimeError):
@@ -392,6 +400,96 @@ def recent(limit: int = 100) -> list[dict]:
     with _lock:
         items = list(_buf)
     return items[-limit:]
+
+
+def record_governance(event: dict) -> None:
+    """Use the audit sinks, but do not expose governance in the general audit ring."""
+    from fabric_shortcut_proxy import config
+
+    if not config.ENABLE_AUDIT_LOG:
+        return
+    started = time.perf_counter()
+    failed = False
+    try:
+        _log.info("audit", **event)
+        with _fh_lock:
+            fh = _file_handle()
+            if fh is not None:
+                fh.write(json.dumps(event, separators=(",", ":")) + "\n")
+                fh.flush()
+            elif config.AUDIT_LOG_FILE.strip():
+                failed = True
+    except Exception:  # noqa: BLE001 - telemetry must not fail publication or serving
+        failed = True
+    with _lock:
+        _governance_health["events_evicted"] += len(_governance) == _governance.maxlen
+        _governance_health["sink_failures"] += failed
+        _governance_health["lineage_truncated"] += bool(event.get("lineage_truncated"))
+        _governance_health["events_recorded"] += 1
+        elapsed = (time.perf_counter() - started) * 1000
+        _governance_health["collection_time_ms"] += elapsed
+        _governance_health[f"{event['activity']}_collection_time_ms"] += elapsed
+        _governance.append(event)
+
+
+def governance_snapshot() -> tuple[list[dict], dict]:
+    from fabric_shortcut_proxy import config
+
+    with _lock:
+        events = list(_governance) if config.ENABLE_AUDIT_LOG else []
+        health = dict(_governance_health)
+    return events, {
+        **health, "enabled": config.ENABLE_AUDIT_LOG,
+        "audit_file_configured": bool(config.AUDIT_LOG_FILE.strip()),
+        "ring_capacity": _governance.maxlen,
+        "oldest_retained_at": min((event["ts"] for event in events), default=None),
+    }
+
+
+def note_missing_governance_lineage() -> None:
+    with _lock:
+        _governance_health["missing_lineage"] += 1
+
+
+def read_governance_audit_tail() -> tuple[list[dict], dict]:
+    """Read a bounded window of the configured audit file, never other audit entries."""
+    from fabric_shortcut_proxy import config
+
+    health = {
+        "audit_file_available": False, "audit_file_window_truncated": False,
+        "audit_file_read_failed": False, "audit_file_invalid_lines": 0,
+    }
+    path = config.AUDIT_LOG_FILE.strip()
+    if not config.ENABLE_AUDIT_LOG or not path:
+        return [], health
+    try:
+        with open(path, "rb") as fh:
+            size = fh.seek(0, 2)
+            offset = max(0, size - _GOVERNANCE_FILE_TAIL_BYTES)
+            fh.seek(offset)
+            payload = fh.read(size - offset)
+    except FileNotFoundError:
+        return [], health
+    except OSError:
+        health["audit_file_read_failed"] = True
+        return [], health
+    health["audit_file_available"] = True
+    health["audit_file_window_truncated"] = bool(offset)
+    if offset:
+        payload = payload.partition(b"\n")[2]
+    lines = payload.splitlines()
+    found: deque[dict] = deque(maxlen=_governance.maxlen)
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            health["audit_file_invalid_lines"] += 1
+            continue
+        if isinstance(row, dict) and row.get("action") == "tokenization_governance":
+            if len(found) == found.maxlen:
+                health["audit_file_window_truncated"] = True
+            found.append(row)
+    return list(found), health
 
 
 def recent_for_tenant(

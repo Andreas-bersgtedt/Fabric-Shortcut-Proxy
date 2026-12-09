@@ -222,6 +222,61 @@ async def test_publish_initial_load_from_source(sqlite_source):
     assert partner_path.exists()
 
 
+async def test_publish_segment_policies_persists_only_protected_outputs(sqlite_source, monkeypatch):
+    from fabric_shortcut_proxy.tokenization.policy import (
+        TokenizationPolicy,
+        TokenizationPolicyRegistry,
+        save_registry,
+    )
+
+    raw = "1234567890123456"
+    eng = create_engine(f"sqlite:///{(sqlite_source / 'src.db').as_posix()}")
+    with eng.begin() as connection:
+        connection.execute(text("UPDATE sales SET name = :identifier"), {"identifier": raw})
+    eng.dispose()
+    path = sqlite_source / "policies.json"
+    monkeypatch.setenv("TOKENIZATION_POLICY_FILE", str(path))
+    monkeypatch.setenv("FSP_TOKENIZATION_KEY_EXAMPLE_V1", "synthetic-test-key")
+    policies = [
+        TokenizationPolicy.from_dict({
+            "policy_id": "display", "kind": "static_mask", "visible_suffix": 4,
+        }),
+        TokenizationPolicy.from_dict({
+            "policy_id": "prefix", "kind": "partial_token", "key_ref": "example-v1",
+            "segment_drop_suffix": 4,
+        }),
+    ]
+    save_registry(str(path), TokenizationPolicyRegistry(policies))
+    landing = sqlite_source / "protected"
+    target = target_from_dict({
+        "id": "protected-sales", "landing_zone_root": str(landing),
+        "tables": [{
+            "name": "sales", "source_table": "sales", "key_column": "id",
+            "columns": [
+                {"field_id": 1, "name": "id", "type": "long", "nullable": False},
+                *[
+                    {"field_id": index, "name": policy.policy_id, "source": "name", "type": "string",
+                     "tokenization": {"action": policy.kind, "policy_id": policy.policy_id}}
+                    for index, policy in enumerate(policies, start=2)
+                ],
+            ],
+        }],
+    })
+    monkeypatch.setattr(config, "TOKENIZATION_FALLBACK", "none")
+    with pytest.raises(ValueError, match="explicit Arrow fallback"):
+        await publish_initial_load(target, target.tables[0])
+    assert not list(landing.rglob("*.parquet"))
+    monkeypatch.setattr(config, "TOKENIZATION_FALLBACK", "arrow")
+    result = await publish_initial_load(target, target.tables[0])
+    output = pq.read_table(landing / result.path)
+    assert output.column_names == ["id", "display", "prefix"]
+    assert output["display"].to_pylist() == ["************3456"] * 5
+    assert output["prefix"].to_pylist() == [
+        policies[1].apply_segment(raw, key="synthetic-test-key"),
+    ] * 5
+    assert all(raw[:12].encode() not in file.read_bytes() for file in landing.rglob("*") if file.is_file())
+
+
 async def test_publish_respects_max_rows(sqlite_source):
     landing = sqlite_source / "lz"
     target = _target(landing)

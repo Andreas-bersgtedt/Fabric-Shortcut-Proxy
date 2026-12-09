@@ -40,6 +40,7 @@ from fabric_shortcut_proxy.iceberg.stats import (
 from fabric_shortcut_proxy.iceberg.state_store import SnapshotState
 from fabric_shortcut_proxy.observability.logging import get_logger
 from fabric_shortcut_proxy.observability.tokenization import record_arrow_fallback
+from fabric_shortcut_proxy.observability import governance
 from fabric_shortcut_proxy.runtime.artifact_store import get_default_store
 from fabric_shortcut_proxy.runtime.split_completion import (
     apply_split_completion,
@@ -156,6 +157,12 @@ def _apply_arrow_fallback(
             kind=kind,
         )
     from fabric_shortcut_proxy.storage.tokenizer import tokenize_batch
+    from fabric_shortcut_proxy.tokenization.policy import require_segment_text
+
+    for column in columns:
+        if column.transform and column.transform.segment_policy:
+            for row in rows:
+                require_segment_text(row[column.name])
     batch = pa.RecordBatch.from_pylist(rows)
     return tokenize_batch(batch, columns).to_pylist()
 
@@ -259,75 +266,88 @@ async def _materialize_split_once(
         warm = cache.warm_parquet(key)   # another waiter may have won the race
         if warm is not None:
             return _apply_bytes(split, warm, publish_completion=publish_completion)
-        sql, params = build_split_query(split)
-        read_session = None
-        if config.GENERATION_SOURCE_CONSISTENCY == "snapshot":
-            from fabric_shortcut_proxy.runtime.snapshot_planning import read_session_for
+        lineage = governance.split_assignments(split)
+        generation = governance.split_generation(split) if lineage else ""
+        operation = governance.opaque_id(str(split.split_index)) if lineage else ""
+        try:
+            rows = await _generate_split(split, key, publish_completion=publish_completion)
+        except Exception:
+            governance.record_publication(lineage, generation, operation, success=False)
+            raise
+        governance.record_publication(lineage, generation, operation, rows=rows)
+        return rows
 
-            read_session = read_session_for(split.table)
-            if read_session is None:
-                raise RuntimeError(
-                    f"snapshot read session is unavailable for {split.table.name!r}"
-                )
-        if config.STREAMING_PARQUET:
-            announced_fallbacks: set[tuple[str, str]] = set()
-            batches = (
-                read_session.stream_split_query(
-                    sql,
-                    params,
-                    split_index=split.split_index,
-                    batch_rows=config.STREAM_BATCH_ROWS,
-                )
-                if read_session is not None
-                else stream_split_query(
-                    sql, params, split_index=split.split_index,
-                    batch_rows=config.STREAM_BATCH_ROWS,
-                    connection=split.table.connection_id,
-                )
-            )
-            async def transformed_batches():
-                async for batch in batches:
-                    yield _apply_arrow_fallback(batch, split, announced_fallbacks)
 
-            if publish_completion:
-                return await _stream_queued_parquet(
-                    transformed_batches(),
-                    split,
-                )
-            pq_bytes, nrows = await stream_rows_to_parquet(
-                transformed_batches(), split_index=split.split_index, columns=split.table.schema
+async def _generate_split(split, key, *, publish_completion: bool) -> int:
+    sql, params = build_split_query(split)
+    read_session = None
+    if config.GENERATION_SOURCE_CONSISTENCY == "snapshot":
+        from fabric_shortcut_proxy.runtime.snapshot_planning import read_session_for
+
+        read_session = read_session_for(split.table)
+        if read_session is None:
+            raise RuntimeError(
+                f"snapshot read session is unavailable for {split.table.name!r}"
             )
-        else:
-            rows = (
-                await read_session.execute_split_query(
-                    sql, params, split_index=split.split_index
-                )
-                if read_session is not None
-                else await execute_split_query(
-                    sql, params, split_index=split.split_index,
-                    connection=split.table.connection_id,
-                )
+    if config.STREAMING_PARQUET:
+        announced_fallbacks: set[tuple[str, str]] = set()
+        batches = (
+            read_session.stream_split_query(
+                sql,
+                params,
+                split_index=split.split_index,
+                batch_rows=config.STREAM_BATCH_ROWS,
             )
-            pq_bytes = rows_to_parquet(
-                _apply_arrow_fallback(rows, split, set()), split_index=split.split_index,
-                columns=split.table.schema
+            if read_session is not None
+            else stream_split_query(
+                sql, params, split_index=split.split_index,
+                batch_rows=config.STREAM_BATCH_ROWS,
+                connection=split.table.connection_id,
             )
-            nrows = len(rows)
-        split.record_count = nrows
-        split.file_size_in_bytes = len(pq_bytes)
-        split.content_hash = hashlib.sha256(pq_bytes).hexdigest()
-        split.s3_etag = hashlib.md5(pq_bytes, usedforsecurity=False).hexdigest()
-        if config.ICEBERG_MANIFEST_STATS:
-            split.stats = collect_split_stats(pq_bytes, split.table.schema)
-        if publish_completion or (
-            config.AGENT_SHARD_COUNT > 1 and config.ARTIFACT_STORE_SERVING
-        ):
-            publish_split_completion(split, pq_bytes)
-        if _should_pin():
-            cache.pin_parquet(key, pq_bytes)
-        else:
-            cache.put_parquet(key, pq_bytes)
-        return nrows
+        )
+        async def transformed_batches():
+            async for batch in batches:
+                yield _apply_arrow_fallback(batch, split, announced_fallbacks)
+
+        if publish_completion:
+            return await _stream_queued_parquet(
+                transformed_batches(),
+                split,
+            )
+        pq_bytes, nrows = await stream_rows_to_parquet(
+            transformed_batches(), split_index=split.split_index, columns=split.table.schema
+        )
+    else:
+        rows = (
+            await read_session.execute_split_query(
+                sql, params, split_index=split.split_index
+            )
+            if read_session is not None
+            else await execute_split_query(
+                sql, params, split_index=split.split_index,
+                connection=split.table.connection_id,
+            )
+        )
+        pq_bytes = rows_to_parquet(
+            _apply_arrow_fallback(rows, split, set()), split_index=split.split_index,
+            columns=split.table.schema
+        )
+        nrows = len(rows)
+    split.record_count = nrows
+    split.file_size_in_bytes = len(pq_bytes)
+    split.content_hash = hashlib.sha256(pq_bytes).hexdigest()
+    split.s3_etag = hashlib.md5(pq_bytes, usedforsecurity=False).hexdigest()
+    if config.ICEBERG_MANIFEST_STATS:
+        split.stats = collect_split_stats(pq_bytes, split.table.schema)
+    if publish_completion or (
+        config.AGENT_SHARD_COUNT > 1 and config.ARTIFACT_STORE_SERVING
+    ):
+        publish_split_completion(split, pq_bytes)
+    if _should_pin():
+        cache.pin_parquet(key, pq_bytes)
+    else:
+        cache.put_parquet(key, pq_bytes)
+    return nrows
 
 
 async def _materialize_split(split) -> int:

@@ -69,6 +69,41 @@ async def test_preview_rejects_target_on_unknown_connection(app):
     assert any("missing-conn" in e for e in r.json()["errors"])
 
 
+async def test_preview_validates_two_segment_policies_for_one_source(app, tmp_path, monkeypatch):
+    monkeypatch.setenv("TOKENIZATION_POLICY_FILE", str(tmp_path / "policies.json"))
+    monkeypatch.setenv("ADMIN_TOKEN", "admin-test-token")
+    monkeypatch.setenv("FSP_TOKENIZATION_KEY_EXAMPLE_V1", "synthetic-test-key")
+    monkeypatch.setattr(config, "TOKENIZATION_FALLBACK", "arrow")
+    policies = [
+        {"policy_id": "display", "kind": "static_mask", "visible_suffix": 4},
+        {"policy_id": "match", "kind": "partial_token", "key_ref": "example-v1",
+         "segment_drop_suffix": 4},
+    ]
+    target = _target()
+    columns = [{"field_id": 1, "name": "id", "type": "long", "nullable": False}]
+    for index, policy in enumerate(policies, start=2):
+        columns.append({
+            "field_id": index, "name": policy["policy_id"], "source": "identifier",
+            "type": "string", "tokenization": {
+                "action": policy["kind"], "policy_id": policy["policy_id"],
+            },
+        })
+    target["tables"][0]["columns"] = columns
+    async with _client(app) as client:
+        for policy in policies:
+            created = await client.post(
+                "/_config/api/tokenization/policies", json=policy,
+                headers={"X-Admin-Token": "admin-test-token"},
+            )
+            assert created.status_code == 200, created.text
+        preview = await client.post("/_config/api/open-mirror/preview", json={"target": target})
+        assert preview.status_code == 200, preview.text
+        columns.append({"field_id": 4, "name": "identifier", "type": "string"})
+        invalid = await client.post("/_config/api/open-mirror/preview", json={"target": target})
+    assert invalid.status_code == 400
+    assert "cannot also be published as plaintext" in invalid.text
+
+
 async def test_health_checks_full_dependency_chain(app, monkeypatch):
     import fabric_shortcut_proxy.configbuilder.router as router_module
     import fabric_shortcut_proxy.db.executor as executor
@@ -325,9 +360,7 @@ def test_index_has_open_mirror_tab():
     assert 'class="om-policy-central"' in html
     assert 'class="om-policy-key"' not in html
     assert "omCentralPolicyOptions" in html
-    assert 'next.tokenization={action:kind==="deterministic_hash"?"durable_token":"random_token",policy_id:""}' in html
     assert "delete next.transform;" in html
-    assert 'next.tokenization={action:kind==="deterministic_hash"?"durable_token":"random_token",policy_id:value}' in html
     assert "choose a central tokenization policy under Column policies" in html
     assert ".om-policy-central:not(:disabled)" in html
     assert 'class="omkeys"' in html

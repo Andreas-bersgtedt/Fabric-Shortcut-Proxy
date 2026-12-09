@@ -79,6 +79,23 @@ class RandomTokenTokenizer:
         return pa.array(out, type=pa.string())
 
 
+class SegmentTokenizer:
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
+
+    def apply(self, values, *, transform, column):
+        from fabric_shortcut_proxy import config
+
+        policy = transform.segment_policy
+        if policy is None:
+            raise TokenizerError("segment transform has no central policy")
+        key = config.resolve_tokenization_key(policy.key_ref) if policy.key_ref else None
+        return pa.array(
+            [policy.apply_segment(value, key=key) for value in values.to_pylist()],
+            type=pa.string(),
+        )
+
+
 _REGISTRY: dict[str, Tokenizer] = {}
 
 
@@ -104,6 +121,8 @@ def supported_kinds() -> tuple[str, ...]:
 
 register_tokenizer(DeterministicHashTokenizer())
 register_tokenizer(RandomTokenTokenizer())
+register_tokenizer(SegmentTokenizer("static_mask"))
+register_tokenizer(SegmentTokenizer("partial_token"))
 
 
 def tokenize_batch(batch: "pa.RecordBatch", columns: "list[ColumnDef]") -> "pa.RecordBatch":

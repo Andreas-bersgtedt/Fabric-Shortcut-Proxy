@@ -25,6 +25,7 @@ from fabric_shortcut_proxy.iceberg.state_store import SnapshotState, SplitDescri
 from fabric_shortcut_proxy.planner.split_planner import build_split_query
 from fabric_shortcut_proxy.db.executor import execute_scalar, execute_split_query
 from fabric_shortcut_proxy.parquet.generator import rows_to_parquet
+from fabric_shortcut_proxy.observability import governance
 from fabric_shortcut_proxy.iceberg.stats import collect_split_stats
 from fabric_shortcut_proxy.observability.logging import get_logger
 
@@ -70,6 +71,23 @@ def _rows_hash(rows: list[dict], columns) -> str:
 # ---------------------------------------------------------------------------
 
 async def materialize_table(table, bucket: str, warehouse_prefix: str) -> SnapshotState:
+    lineage = governance.sql_assignments(table)
+    try:
+        candidate = await _materialize_candidate(table, bucket, warehouse_prefix)
+    except Exception:
+        governance.record_publication(
+            lineage, governance.sql_generation(table, "unpublished"),
+            governance.new_operation(), success=False,
+        )
+        raise
+    governance.record_publication(
+        lineage, governance.sql_generation(table, candidate.snapshot_id),
+        governance.opaque_id("refresh"), rows=candidate.total_records,
+    )
+    return candidate
+
+
+async def _materialize_candidate(table, bucket: str, warehouse_prefix: str) -> SnapshotState:
     """Read every chunk, content-address it, and build a candidate snapshot.
 
     Caches the generated parquet under each content-addressed key. The snapshot
@@ -78,6 +96,8 @@ async def materialize_table(table, bucket: str, warehouse_prefix: str) -> Snapsh
     """
     table_path = state_store.active_table_path(table, warehouse_prefix)
     legacy_path = state_store.legacy_table_path(table, warehouse_prefix)
+    lineage = governance.sql_assignments(table)
+    policy_revision = state_store._policy_cache_revision(table) if lineage else ""
     splits: list[SplitDescriptor] = []
     chunk_hashes: list[str] = []
     total_records = 0
@@ -89,7 +109,12 @@ async def materialize_table(table, bucket: str, warehouse_prefix: str) -> Snapsh
         )
         sql, params = build_split_query(probe_split)
         rows = await execute_split_query(sql, params, split_index=i, connection=table.connection_id)
+        from fabric_shortcut_proxy.runtime.materializer import _apply_arrow_fallback
+
+        rows = _apply_arrow_fallback(rows, probe_split)
         chash = _rows_hash(rows, table.schema)
+        if policy_revision:
+            chash = hashlib.sha256(f"{chash}:{policy_revision}".encode()).hexdigest()[:24]
         object_key = f"{table_path}/data/split-{i}-{chash}.parquet"
         # Content-addressed => IMMUTABLE. If this exact content was already
         # materialized, REUSE the pinned bytes verbatim. Parquet output is
@@ -117,6 +142,7 @@ async def materialize_table(table, bucket: str, warehouse_prefix: str) -> Snapsh
         total_records += len(rows)
 
     seed = f"{bucket}/{table_path}:" + "|".join(f"{i}:{h}" for i, h in enumerate(chunk_hashes))
+    seed += policy_revision
     digest = hashlib.sha256(seed.encode()).hexdigest()
     snap_id = int(digest[:15], 16)
     snap_uuid = digest[:32]
@@ -137,6 +163,8 @@ async def materialize_table(table, bucket: str, warehouse_prefix: str) -> Snapsh
     )
     for s in splits:
         s.watermark_ms = watermark
+        s.governance_snapshot_id = snap_id
+        s.governance_lineage = lineage
     snap.splits = splits
     snap.total_records = total_records
     return snap

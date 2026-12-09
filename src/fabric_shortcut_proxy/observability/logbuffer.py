@@ -81,7 +81,10 @@ def capture_renderer(inner):
     """Wrap a structlog renderer so each rendered line is also buffered."""
 
     def render(logger, name, event_dict):
+        audit_only = event_dict.get("action") == "tokenization_governance"
         rendered = inner(logger, name, event_dict)
+        if audit_only:
+            return rendered
         try:
             _buffer.append(rendered if isinstance(rendered, str) else str(rendered))
         except Exception:  # pragma: no cover

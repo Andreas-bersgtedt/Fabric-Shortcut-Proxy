@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -164,6 +165,8 @@ class PendingBatch:
     initial: bool = False
     snapshot_keys: dict[str, dict] | None = None
     payload_path: str | None = None
+    governance_lineage: list[dict] | None = None
+    governance_generation: str | None = None
 
     def to_json(self) -> dict:
         return {
@@ -175,6 +178,8 @@ class PendingBatch:
             "initial": self.initial,
             "snapshot_keys": self.snapshot_keys,
             "payload_path": self.payload_path,
+            "governance_lineage": self.governance_lineage,
+            "governance_generation": self.governance_generation,
         }
 
     @classmethod
@@ -189,6 +194,8 @@ class PendingBatch:
         next_cursor = CommittedCursor.from_json(data.get("next"))
         snapshot_keys = data.get("snapshot_keys")
         payload_path = data.get("payload_path")
+        lineage = data.get("governance_lineage")
+        generation = data.get("governance_generation")
         if (
             not isinstance(path, str)
             or not path
@@ -199,6 +206,12 @@ class PendingBatch:
             or next_cursor is None
             or (snapshot_keys is not None and not isinstance(snapshot_keys, dict))
             or (payload_path is not None and (not isinstance(payload_path, str) or not payload_path))
+            or (lineage is not None and (
+                not isinstance(lineage, list) or any(not isinstance(item, dict) for item in lineage)
+            ))
+            or (generation is not None and (
+                not isinstance(generation, str) or not re.fullmatch(r"[0-9a-f]{32}", generation)
+            ))
         ):
             raise ValueError("pending batch metadata is invalid")
         return cls(
@@ -210,6 +223,8 @@ class PendingBatch:
             initial=bool(data.get("initial", False)),
             snapshot_keys=snapshot_keys,
             payload_path=payload_path,
+            governance_lineage=lineage,
+            governance_generation=generation,
         )
 
 
@@ -336,7 +351,7 @@ def projection_fingerprint(columns) -> str:
     for column in columns:
         transform = column.transform
         key_digest = None
-        if transform and transform.kind == "deterministic_hash":
+        if transform and transform.kind in {"deterministic_hash", "partial_token"}:
             try:
                 from fabric_shortcut_proxy import config
                 key_digest = hashlib.sha256(
@@ -358,6 +373,8 @@ def projection_fingerprint(columns) -> str:
                 "normalization": transform.normalization,
             } if transform else None),
         })
+        if transform and transform.segment_policy:
+            policy[-1]["segment_policy"] = transform.segment_policy.to_public()
     encoded = json.dumps(policy, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 

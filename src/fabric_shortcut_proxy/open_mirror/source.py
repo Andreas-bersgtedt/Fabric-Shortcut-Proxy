@@ -4,10 +4,11 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import os
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 from fabric_shortcut_proxy import config
 from fabric_shortcut_proxy.db.executor import derive_table_schema, execute_split_query
+from fabric_shortcut_proxy.observability import governance
 from fabric_shortcut_proxy.observability.logging import get_logger
 from fabric_shortcut_proxy.open_mirror.changes import RowMarker, compute_changes
 from fabric_shortcut_proxy.open_mirror.config import OpenMirrorTableTarget, OpenMirrorTarget
@@ -193,7 +194,7 @@ async def _read_rows_watermark(
         params = {_MAX_ROWS_PARAM: limit, "wm": last_watermark, **projection_params}
         params.update({f"key{i}": value for i, value in enumerate(last_keys or [])})
     rows = await execute_split_query(sql, params, split_index=0, connection=connection)
-    return _restore_control_values(rows, control_aliases or {})
+    return _restore_control_values(_apply_segment_projection(rows, columns), control_aliases or {})
 
 
 def _max_watermark(rows, watermark_column: str):
@@ -223,7 +224,7 @@ async def _read_source_rows(
     rows = await execute_split_query(
         sql, {_MAX_ROWS_PARAM: limit, **projection_params}, split_index=0, connection=connection
     )
-    return _restore_control_values(rows, control_aliases or {})
+    return _restore_control_values(_apply_segment_projection(rows, columns), control_aliases or {})
 
 
 def _state_dir() -> str:
@@ -331,12 +332,32 @@ def _render_projection(dialect, columns, control_columns=()) -> tuple[str, dict]
     expressions = []
     params: dict = {}
     for index, column in enumerate([*columns, *control_columns], start=1):
+        if column.transform and column.transform.segment_policy:
+            if config.TOKENIZATION_FALLBACK != "arrow":
+                raise ValueError("Open Mirror segment policies require explicit Arrow fallback")
+            column = replace(column, transform=None)
         expression, _output, column_params = dialect.render_projection(
             column, f"om_{index}"
         )
         expressions.append(expression)
         params.update(column_params)
     return ", ".join(expressions), params
+
+
+def _apply_segment_projection(rows: list[dict], columns) -> list[dict]:
+    from fabric_shortcut_proxy.storage.tokenizer import get_tokenizer
+    from fabric_shortcut_proxy.tokenization.policy import require_segment_text
+    import pyarrow as pa
+
+    for column in columns:
+        transform = column.transform
+        if not rows or not transform or not transform.segment_policy:
+            continue
+        values = pa.array([require_segment_text(row[column.name]) for row in rows], type=pa.string())
+        transformed = get_tokenizer(transform.kind).apply(values, transform=transform, column=column)
+        for row, value in zip(rows, transformed.to_pylist(), strict=True):
+            row[column.name] = value
+    return rows
 
 
 def _validate_projection_strategy(columns, strategy: str) -> None:
@@ -447,6 +468,16 @@ def _finalize_pending(state_dir, target, table, state: PublishState) -> None:
         state.keys = pending.snapshot_keys
     state.pending = None
     save_state(state_dir, target, table, state)
+    if pending.governance_lineage is None:
+        governance.note_missing_lineage()
+    else:
+        lineage = tuple(governance.Assignment.from_dict(item) for item in pending.governance_lineage)
+        generation = pending.governance_generation or governance.opaque_id(
+            target.id, table.target_table, pending.path,
+        )
+        governance.record_publication(
+            lineage, generation, governance.opaque_id("mirror-batch"), rows=pending.row_count,
+        )
     if pending.payload_path:
         try:
             os.remove(pending.payload_path)
@@ -455,6 +486,34 @@ def _finalize_pending(state_dir, target, table, state: PublishState) -> None:
 
 
 async def publish_table(
+    target: OpenMirrorTarget,
+    table: OpenMirrorTableTarget,
+    *,
+    publisher: LandingZonePublisher | None = None,
+    backend: LandingZoneBackend | None = None,
+    mode: str | None = None,
+    dry_run: bool = False,
+    max_rows: int | None = None,
+    state_dir: str | None = None,
+    leadership_check=None,
+) -> PublishResult:
+    try:
+        return await _publish_table_impl(
+            target, table, publisher=publisher, backend=backend, mode=mode, dry_run=dry_run,
+            max_rows=max_rows, state_dir=state_dir, leadership_check=leadership_check,
+        )
+    except Exception:
+        if not dry_run:
+            lineage = governance.mirror_assignments(target, table)
+            if lineage:
+                governance.record_publication(
+                    lineage, governance.opaque_id(target.id, table.name, "unpublished"),
+                    governance.new_operation(), success=False,
+                )
+        raise
+
+
+async def _publish_table_impl(
     target: OpenMirrorTarget,
     table: OpenMirrorTableTarget,
     *,
@@ -658,6 +717,8 @@ async def _publish_watermark(
                     row_count=len(rows), content_hash=digest,
                     initial=initial and published == 0,
                     payload_path=payload_path,
+                    governance_lineage=[asdict(item) for item in governance.mirror_assignments(target, table)],
+                    governance_generation=governance.new_operation(),
                 )
                 if leadership_check is not None:
                     leadership_check()
@@ -764,6 +825,8 @@ async def _publish_snapshot(
                 row_count=len(batch_rows), content_hash=digest, initial=initial,
                 snapshot_keys=output_state.keys,
                 payload_path=payload_path,
+                governance_lineage=[asdict(item) for item in governance.mirror_assignments(target, table)],
+                governance_generation=governance.new_operation(),
             )
             if leadership_check is not None:
                 leadership_check()

@@ -112,7 +112,7 @@ def test_snapshot_pin_invalidates_materialized_cache(tmp_path, monkeypatch):
     def materialize(mount, table_dir):
         os.makedirs(table_dir, exist_ok=True)
         calls.append(mount.snapshot_id)
-        return table_dir
+        return table_dir, 0
 
     monkeypatch.setattr(tokenizing_store, "_materialize", materialize)
     mount = replace(_iceberg_mount("/src"), snapshot_id=123)
@@ -147,6 +147,17 @@ def test_policy_hash_changes_on_policy_change(monkeypatch):
         ),
     )
     assert tokenizing_store._policy_hash(changed) != base
+
+
+def test_cache_document_only_adds_identity_for_named_policy():
+    from dataclasses import replace
+
+    mount = _delta_mount("/src")
+    legacy = tokenizing_store._policy_document(mount)["columns"][1]
+    assert "policy_id" not in legacy and "policy_version" not in legacy
+    named = replace(mount.columns[1], policy_id="pii", policy_version=2)
+    document = tokenizing_store._policy_document(replace(mount, columns=(mount.columns[0], named)))
+    assert document["columns"][1] == {**legacy, "policy_id": "pii", "policy_version": 2}
 
 
 @pytest.mark.skipif(_HAS_DELTALAKE, reason="exercises the missing-extra error path")

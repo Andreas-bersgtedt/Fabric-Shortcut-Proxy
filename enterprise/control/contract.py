@@ -133,6 +133,7 @@ class Column:
     source: str = ""
     transform: dict[str, Any] | None = None
     policy_id: str = ""
+    policy_version: int | str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         result = {
@@ -147,6 +148,8 @@ class Column:
             result["transform"] = dict(self.transform)
         if self.policy_id:
             result["policy_id"] = self.policy_id
+        if self.policy_version is not None:
+            result["policy_version"] = self.policy_version
         return result
 
     @classmethod
@@ -161,6 +164,7 @@ class Column:
                 dict(d["transform"]) if isinstance(d.get("transform"), dict) else None
             ),
             policy_id=str(d.get("policy_id", "")),
+            policy_version=d.get("policy_version"),
         )
 
 

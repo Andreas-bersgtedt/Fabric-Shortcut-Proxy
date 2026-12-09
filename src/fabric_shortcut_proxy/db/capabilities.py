@@ -72,7 +72,7 @@ class FlavorCapabilities:
         native = (
             self.supports_deterministic_tokenization
             if kind == "deterministic_hash"
-            else self.supports_random_tokenization
+            else kind == "random_token" and self.supports_random_tokenization
         )
         if native:
             return TOKENIZATION_NATIVE

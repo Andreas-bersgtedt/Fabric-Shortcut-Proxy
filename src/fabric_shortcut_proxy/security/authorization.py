@@ -15,6 +15,7 @@ from typing import Mapping
 
 
 PERMISSIONS = frozenset({
+    "audit.read",
     "monitor.read",
     "troubleshoot.read",
     "config.read",
@@ -46,7 +47,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "security.credentials.admin",
     }),
     "user_administrator": frozenset({"monitor.read", "troubleshoot.read", "users.admin"}),
-    "auditor": frozenset({"tokenization.reidentify"}),
+    "auditor": frozenset({"tokenization.reidentify", "audit.read"}),
     "system_administrator": frozenset(PERMISSIONS - {"tokenization.reidentify"}),
 }
 

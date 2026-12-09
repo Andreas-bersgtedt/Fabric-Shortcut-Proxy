@@ -22,6 +22,7 @@ import threading
 from typing import TYPE_CHECKING
 
 from fabric_shortcut_proxy import system_config
+from fabric_shortcut_proxy.observability import governance
 from fabric_shortcut_proxy.runtime.artifact_store import LocalDirStore
 from fabric_shortcut_proxy.observability.logging import get_logger
 
@@ -68,6 +69,12 @@ def _policy_document(mount: "Mount") -> dict:
                 "normalization": transform.normalization,
             },
         })
+        if column.policy_id is not None:
+            columns[-1]["policy_id"] = column.policy_id
+        if column.policy_version is not None:
+            columns[-1]["policy_version"] = column.policy_version
+        if transform and transform.segment_policy:
+            columns[-1]["segment_policy"] = transform.segment_policy.to_public()
     policy = {"format": mount.format, "key_column": mount.key_column,
               "output_format": _resolve_output_format(mount), "columns": columns}
     if mount.snapshot_id is not None:
@@ -82,7 +89,7 @@ def _key_fingerprints(mount: "Mount") -> dict:
     out: dict[str, str] = {}
     for column in mount.columns:
         transform = column.transform
-        if transform and transform.kind == "deterministic_hash" and transform.key_ref:
+        if transform and transform.kind in {"deterministic_hash", "partial_token"} and transform.key_ref:
             if transform.key_ref not in out:
                 key = config.resolve_tokenization_key(transform.key_ref)
                 out[transform.key_ref] = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
@@ -106,13 +113,23 @@ def _paths(mount: "Mount") -> tuple[str, str, str]:
             os.path.join(base, f"{digest}.root"))
 
 
-def _read_served_root(root_ptr: str, default: str) -> str:
+def _read_served_target(root_ptr: str, default: str) -> tuple[str, str | None]:
     try:
         with open(root_ptr, "r", encoding="utf-8") as fh:
             value = fh.read().strip()
-        return value or default
-    except OSError:
-        return default
+    except (OSError, UnicodeError):
+        return default, None
+    try:
+        target = json.loads(value)
+    except ValueError:
+        return value or default, None
+    if isinstance(target, dict) and isinstance(target.get("root"), str):
+        generation = target.get("generation")
+        if (isinstance(generation, str) and len(generation) == 32
+                and all(char in "0123456789abcdef" for char in generation)):
+            return target["root"], generation
+        return target["root"], None
+    return default, None
 
 
 _locks: dict[str, threading.Lock] = {}
@@ -138,25 +155,49 @@ def ensure_materialized(mount: "Mount") -> str:
     For Delta output the served root is the cache dir; for Iceberg output it is the
     nested warehouse table location, recorded in a sibling ``.root`` pointer file.
     """
-    table_dir, marker, root_ptr = _paths(mount)
+    return _ensure_materialized_target(mount)[0]
+
+
+def _ensure_materialized_target(mount: "Mount") -> tuple[str, str | None]:
+    lineage = governance.mount_assignments(mount)
+    try:
+        table_dir, marker, root_ptr = _paths(mount)
+    except Exception:
+        governance.record_publication(
+            lineage, governance.opaque_id(mount.bucket, "unpublished"),
+            governance.new_operation(), success=False,
+        )
+        raise
     if os.path.exists(marker):
-        return _read_served_root(root_ptr, table_dir)
+        return _read_served_target(root_ptr, table_dir)
     with _lock_for(table_dir):
         if os.path.exists(marker):
-            return _read_served_root(root_ptr, table_dir)
-        served_root = _materialize(mount, table_dir)
-        with open(root_ptr, "w", encoding="utf-8") as fh:
-            fh.write(served_root)
-        with open(marker, "w", encoding="utf-8") as fh:
-            fh.write("ok")
-    return served_root
+            return _read_served_target(root_ptr, table_dir)
+        generation = governance.new_operation()
+        operation = governance.opaque_id("mount-materialization")
+        try:
+            served_root, rows = _materialize(mount, table_dir)
+            with open(root_ptr, "w", encoding="utf-8") as fh:
+                json.dump({"root": served_root, "generation": generation}, fh)
+            with open(marker, "w", encoding="utf-8") as fh:
+                fh.write("ok")
+        except Exception:
+            governance.record_publication(lineage, generation, operation, success=False)
+            raise
+        governance.record_publication(lineage, generation, operation, rows=rows)
+    return served_root, generation
 
 
-def store_for(mount: "Mount") -> LocalDirStore:
-    return LocalDirStore(ensure_materialized(mount))
+def store_and_generation_for(mount: "Mount") -> tuple[LocalDirStore, str]:
+    root, generation = _ensure_materialized_target(mount)
+    if generation is None:
+        relative = os.path.relpath(root, os.path.join(_cache_root(), mount.bucket))
+        generation = governance.opaque_id(mount.bucket, relative.split(os.sep, 1)[0])
+        governance.note_missing_lineage()
+    return LocalDirStore(root), generation
 
 
-def _materialize(mount: "Mount", table_dir: str) -> str:
+def _materialize(mount: "Mount", table_dir: str) -> tuple[str, int]:
     import pyarrow as pa
     from fabric_shortcut_proxy.storage.objectstore_reader import reader_for_mount
     from fabric_shortcut_proxy.storage.tokenizer import output_arrow_schema, tokenize_batch
@@ -180,13 +221,13 @@ def _materialize(mount: "Mount", table_dir: str) -> str:
         served = _write_iceberg(table_dir, table)
         log.info("tokenized_materialized", bucket=mount.bucket, format=mount.format,
                  output_format="iceberg", rows=total, columns=len(columns), cache_dir=served)
-        return served
+        return served, total
 
     from deltalake import write_deltalake
     write_deltalake(table_dir, table, mode="overwrite")
     log.info("tokenized_materialized", bucket=mount.bucket, format=mount.format,
              output_format="delta", rows=total, columns=len(columns), cache_dir=table_dir)
-    return table_dir
+    return table_dir, total
 
 
 def _write_iceberg(table_dir: str, table) -> str:

@@ -40,6 +40,44 @@ def _task(connection_fingerprint: str) -> MaterializeTask:
     )
 
 
+def test_versioned_segment_policy_survives_worker_task_round_trip(monkeypatch):
+    from types import SimpleNamespace
+
+    from enterprise.control.contract import from_json, to_json
+    from enterprise.control.materialize_service import _task_columns
+    from enterprise.materialize_worker import _columns
+    from fabric_shortcut_proxy.storage.tokenizer import tokenize_batch
+    from fabric_shortcut_proxy.tokenization.policy import TokenizationPolicy
+
+    policy = TokenizationPolicy.from_dict({
+        "policy_id": "prefix", "kind": "partial_token", "key_ref": "example-v2",
+        "segment_drop_suffix": 4, "policy_version": 2,
+    })
+    monkeypatch.setenv("FSP_TOKENIZATION_KEY_EXAMPLE_V2", "synthetic-test-key")
+    task = _task("")
+    task.schema = _task_columns(SimpleNamespace(schema=[
+        config.ColumnDef(
+            field_id=2, name="prefix", source="identifier", iceberg_type="string",
+            transform=policy.to_legacy_transform(), policy_id=policy.policy_id,
+            policy_version=policy.policy_version,
+        ),
+        config.ColumnDef(
+            field_id=3, name="random_id", source="identifier", iceberg_type="string",
+            transform=config.ColumnTransform(kind="random_token"), policy_id="random",
+            policy_version="ab" * 12,
+        ),
+    ]))
+    wire = to_json(task)
+    assert "synthetic-test-key" not in wire
+    columns = _columns(from_json(MaterializeTask, wire))
+    rows = pa.RecordBatch.from_pylist([{"identifier": "000123456789"}])
+    assert columns[0].policy_version == 2
+    assert columns[1].policy_version == "ab" * 12
+    assert tokenize_batch(rows, columns[:1]).to_pylist() == [
+        {"prefix": policy.apply_segment("000123456789", key="synthetic-test-key")},
+    ]
+
+
 async def test_worker_materializes_and_reports_verified_identity(monkeypatch):
     import enterprise.materialize_worker as worker
 

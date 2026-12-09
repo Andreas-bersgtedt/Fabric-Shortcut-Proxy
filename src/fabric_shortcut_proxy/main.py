@@ -18,6 +18,7 @@ import sys
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fabric_shortcut_proxy.observability import governance
 
 # Resolve Key Vault-backed secrets into the environment before config binds them
 # (issue #16). No-op unless a Key Vault URI is configured; never fatal on outage.
@@ -312,6 +313,7 @@ async def lifespan(app: FastAPI):
         from fabric_shortcut_proxy.planner.split_planner import build_split_query
         from fabric_shortcut_proxy.db.executor import execute_split_query, stream_split_query
         from fabric_shortcut_proxy.parquet.generator import rows_to_parquet, stream_rows_to_parquet
+        from fabric_shortcut_proxy.runtime.materializer import _apply_arrow_fallback
         from fabric_shortcut_proxy.iceberg.stats import collect_split_stats
         from fabric_shortcut_proxy.runtime.split_completion import (
             apply_split_completion as _apply_split_completion,
@@ -493,8 +495,14 @@ async def lifespan(app: FastAPI):
                             connection=split.table.connection_id,
                         )
                     )
+                    announced = set()
+
+                    async def transformed_batches():
+                        async for batch in batches:
+                            yield _apply_arrow_fallback(batch, split, announced)
+
                     pq_bytes, nrows = await stream_rows_to_parquet(
-                        batches, split_index=split.split_index, columns=split.table.schema
+                        transformed_batches(), split_index=split.split_index, columns=split.table.schema
                     )
                 else:
                     rows = (
@@ -510,7 +518,7 @@ async def lifespan(app: FastAPI):
                         )
                     )
                     pq_bytes = rows_to_parquet(
-                        rows, split_index=split.split_index, columns=split.table.schema
+                        _apply_arrow_fallback(rows, split), split_index=split.split_index, columns=split.table.schema
                     )
                     nrows = len(rows)
                 split.record_count = nrows
@@ -525,6 +533,12 @@ async def lifespan(app: FastAPI):
                     _cache.pin_parquet(split.object_key, pq_bytes)
                 else:
                     _cache.put_parquet(split.object_key, pq_bytes)
+                lineage = governance.split_assignments(split)
+                if lineage:
+                    governance.record_publication(
+                        lineage, governance.split_generation(split),
+                        governance.opaque_id(str(split.split_index)), rows=nrows,
+                    )
                 return nrows
 
         if config.MATERIALIZE_MODE in ("lazy", "virtual"):
@@ -546,6 +560,13 @@ async def lifespan(app: FastAPI):
                     else:
                         counts = [await _materialize(s) for s in snap.splits]
                 except Exception as exc:  # noqa: BLE001 - isolate a table whose splits fail to materialize
+                    lineage = governance.sql_assignments(snap.table)
+                    if lineage:
+                        generation = (governance.split_generation(snap.splits[0]) if snap.splits
+                                      else governance.sql_generation(snap.table, snap.snapshot_id))
+                        governance.record_publication(
+                            lineage, generation, governance.new_operation(), success=False,
+                        )
                     if config.GENERATION_SOURCE_CONSISTENCY == "snapshot":
                         from fabric_shortcut_proxy.runtime.snapshot_planning import close_active_table
 
@@ -946,6 +967,11 @@ install_operator_errors(app, prefixes=STANDALONE_OPERATOR_API_PREFIXES)
 # catch-all router so literal paths like /metrics and /_admin/stats are not
 # captured by the /{bucket} and /{bucket}/{key} routes.
 app.include_router(ops_router)
+app.add_middleware(governance.DeliveryAuditMiddleware)
+
+from fabric_shortcut_proxy.observability.governance_routes import router as governance_router
+
+app.include_router(governance_router)
 
 # Optional config-builder admin SPA at /_config (must precede the S3 catch-all).
 if config.ENABLE_CONFIG_BUILDER:

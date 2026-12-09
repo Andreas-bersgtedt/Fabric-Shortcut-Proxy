@@ -492,3 +492,79 @@ def test_blake2b_is_arrow_ready_without_native_claim(monkeypatch):
     )
     assert len(policy.deterministic_token("alice@example.com")) == 64
     assert "blake2b" in {spec.name for spec in algorithm_specs()}
+
+
+def test_segment_policy_matching_and_versioned_rotation():
+    from dataclasses import replace
+
+    mask = TokenizationPolicy.from_dict({
+        "policy_id": "display", "kind": "static_mask", "normalization": "formatted_digits",
+        "visible_suffix": 4,
+    })
+    prefix = TokenizationPolicy.from_dict({
+        "policy_id": "prefix", "kind": "partial_token", "key_ref": "example-v1",
+        "domain": "cards", "normalization": "formatted_digits", "segment_drop_suffix": 4,
+    })
+    full = replace(prefix, policy_id="full", segment_drop_suffix=0)
+    digits = "1234567890123456"
+    alternate = "1234567890126789"
+    key = "synthetic-test-key"
+
+    assert mask.apply_segment(digits) == "************3456"
+    assert mask.apply_segment("+00 (12) 3456") == "****3456"
+    first = prefix.apply_segment(digits, key=key)
+    assert first == prefix.apply_segment("1234 5678 9012-3456", key=key)
+    assert first == prefix.apply_segment(alternate, key=key)
+    assert full.apply_segment(digits, key=key) != full.apply_segment(alternate, key=key)
+    assert full.apply_segment("00123456", key=key) != full.apply_segment("123456", key=key)
+    assert full.apply_segment("+46 12 3456", key=key) != full.apply_segment("012 3456", key=key)
+    assert prefix.apply_segment(digits, key="rotated-test-key") != first
+    rotated = replace(prefix, policy_version=2)
+    assert rotated.apply_segment(digits, key=key) != first
+    registry = TokenizationPolicyRegistry([prefix])
+    with pytest.raises(TokenizationPolicyError, match="higher policy version"):
+        registry.replace(replace(prefix, segment_drop_suffix=3))
+    registry.replace(rotated)
+    assert registry.get(prefix.policy_id) == rotated
+
+    for policy in (mask, prefix):
+        assert policy.apply_segment(None, key=key) is None
+        for invalid in ("", "1234", "123456 ext. 7", "()", 12345678):
+            with pytest.raises(TokenizationPolicyError) as error:
+                policy.apply_segment(invalid, key=key)
+            if invalid:
+                assert str(invalid) not in str(error.value)
+
+
+def test_mount_projection_rejects_segment_plaintext_alias(tmp_path, monkeypatch):
+    from fabric_shortcut_proxy.storage.mounts import _parse_columns
+
+    path = tmp_path / "policies.json"
+    monkeypatch.setenv("TOKENIZATION_POLICY_FILE", str(path))
+    save_registry(str(path), TokenizationPolicyRegistry([TokenizationPolicy.from_dict({
+        "policy_id": "display", "kind": "static_mask", "visible_suffix": 4,
+    })]))
+    with pytest.raises(ValueError, match="cannot also be published as plaintext"):
+        _parse_columns([
+            {"name": "display", "source": "identifier",
+             "tokenization": {"action": "static_mask", "policy_id": "display"}},
+            {"name": "original", "source": "identifier"},
+        ])
+
+
+def test_durable_policy_assignment_revision_changes_with_key_reference(tmp_path, monkeypatch):
+    from fabric_shortcut_proxy.config import column_defs_from_json
+
+    path = tmp_path / "policies.json"
+    monkeypatch.setenv("TOKENIZATION_POLICY_FILE", str(path))
+    schema = [{
+        "field_id": 1, "name": "customer_token", "source": "customer_id", "type": "string",
+        "tokenization": {"action": "durable_token", "policy_id": "customers"},
+    }]
+    revisions = []
+    for key_ref in ("customers-v1", "customers-v2"):
+        save_registry(str(path), TokenizationPolicyRegistry([
+            TokenizationPolicy(policy_id="customers", kind="durable_token", key_ref=key_ref),
+        ]))
+        revisions.append(column_defs_from_json(schema)[0].policy_version)
+    assert revisions[0] and revisions[1] and revisions[0] != revisions[1]

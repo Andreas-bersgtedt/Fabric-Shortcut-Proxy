@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from fabric_shortcut_proxy import config
 from fabric_shortcut_proxy.config import ColumnDef, ColumnTransform, TableDef
 from fabric_shortcut_proxy.iceberg.state_store import SplitDescriptor
@@ -61,3 +63,23 @@ def test_arrow_fallback_preserves_nulls_and_records_safe_operational_event(
     assert "arrow_tokenization_fallback" in logs
     assert "plaintext_values_cross_proxy=True" in logs
     assert "Jöhn@example.test" not in logs
+
+
+def test_arrow_segment_rejects_mixed_source_types_without_echoing_input(monkeypatch, capsys):
+    from fabric_shortcut_proxy.tokenization.policy import TokenizationPolicy, TokenizationPolicyError
+
+    monkeypatch.setattr(config, "DB_URL", "sqlite+aiosqlite:///:memory:")
+    monkeypatch.setattr(config, "TOKENIZATION_FALLBACK", "arrow")
+    policy = TokenizationPolicy.from_dict({
+        "policy_id": "mask", "kind": "static_mask", "visible_suffix": 4,
+    })
+    table = TableDef(
+        name="events", source_table="events", key_column="id", num_splits=1,
+        schema=[ColumnDef(1, "masked", "string", source="identifier",
+                          transform=policy.to_legacy_transform())],
+    )
+    split = SplitDescriptor(0, 1, "masked.parquet", 0, table)
+    raw = "1234567890123456"
+    with pytest.raises(TokenizationPolicyError, match="require string source values") as error:
+        _apply_arrow_fallback([{"masked": 123}, {"masked": raw}], split)
+    assert raw not in str(error.value) + capsys.readouterr().out

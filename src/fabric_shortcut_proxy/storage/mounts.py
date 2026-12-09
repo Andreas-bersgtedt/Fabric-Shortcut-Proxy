@@ -84,11 +84,21 @@ def _parse_columns(raw) -> tuple:
     ColumnDef/ColumnTransform constructors validate kind, key_ref, normalization,
     and the string-output rule, raising ``ValueError`` on a bad entry.
     """
-    from fabric_shortcut_proxy.config import ColumnDef, ColumnTransform  # lazy: avoid an import cycle
+    from fabric_shortcut_proxy.config import (
+        ColumnDef,
+        ColumnTransform,
+        column_defs_from_json,
+        validate_segment_projection,
+    )
 
     out = []
-    for c in raw or []:
+    for index, c in enumerate(raw or [], start=1):
         if not isinstance(c, dict):
+            continue
+        if c.get("tokenization") is not None:
+            out.extend(column_defs_from_json(
+                [{"field_id": index, "type": "string", **c}], context="Mount column",
+            ))
             continue
         tr = c.get("transform")
         transform = None
@@ -107,6 +117,7 @@ def _parse_columns(raw) -> tuple:
             source=(c.get("source") or None),
             transform=transform,
         ))
+    validate_segment_projection(out)
     return tuple(out)
 
 

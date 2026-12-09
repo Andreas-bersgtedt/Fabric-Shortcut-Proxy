@@ -239,6 +239,8 @@ def _task_columns(table) -> list[Column]:
                 "domain": column.transform.domain,
                 "normalization": column.transform.normalization,
             }
+            if column.transform.segment_policy:
+                transform["segment_policy"] = column.transform.segment_policy.to_public()
         columns.append(
             Column(
                 field_id=column.field_id,
@@ -248,6 +250,7 @@ def _task_columns(table) -> list[Column]:
                 source=column.source or "",
                 transform=transform,
                 policy_id=column.policy_id or "",
+                policy_version=column.policy_version,
             )
         )
     return columns

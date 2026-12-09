@@ -21,6 +21,8 @@ import os
 import sys
 from dataclasses import dataclass
 
+from fabric_shortcut_proxy.tokenization.policy import SEGMENT_ACTIONS, TokenizationPolicy
+
 # Re-export system and connection configuration for backward compatibility
 from fabric_shortcut_proxy.system_config import (
     # S3
@@ -400,7 +402,7 @@ TOKENIZATION_FALLBACK: str = _get_str(
 # Iceberg table schema definition
 # ---------------------------------------------------------------------------
 
-_COLUMN_TRANSFORM_KINDS = {"deterministic_hash", "random_token"}
+_COLUMN_TRANSFORM_KINDS = {"deterministic_hash", "random_token"} | SEGMENT_ACTIONS
 _COLUMN_NORMALIZATIONS = {"none", "trim", "trim_lower"}
 
 
@@ -411,8 +413,13 @@ class ColumnTransform:
     key_ref: str | None = None
     domain: str | None = None
     normalization: str = "none"
+    segment_policy: TokenizationPolicy | None = None
 
     def __post_init__(self):
+        if self.kind in SEGMENT_ACTIONS:
+            if self.segment_policy is None or self.segment_policy.kind != self.kind:
+                raise ValueError("segment transforms require a matching central policy")
+            return
         if self.kind not in _COLUMN_TRANSFORM_KINDS:
             raise ValueError(f"Unsupported column transform kind: {self.kind!r}")
         if self.normalization not in _COLUMN_NORMALIZATIONS:
@@ -479,6 +486,7 @@ class ColumnDef:
     source: str | None = None
     transform: ColumnTransform | None = None
     policy_id: str | None = None
+    policy_version: int | str | None = None
 
     @property
     def source_name(self) -> str:
@@ -602,10 +610,14 @@ def column_defs_from_json(raw_schema, *, context: str = "Column") -> list[Column
     if not isinstance(raw_schema, list):
         raise TypeError(f"{context} schema must be a list")
 
-    def _transform(c: dict) -> tuple[ColumnTransform | None, str | None, bool]:
+    def _transform(c: dict) -> tuple[ColumnTransform | None, str | None, int | str | None, bool]:
         selection = c.get("tokenization")
         if selection is not None:
-            from fabric_shortcut_proxy.tokenization import TokenizationSelection, load_default_registry
+            from fabric_shortcut_proxy.tokenization import (
+                TokenizationSelection,
+                load_default_registry,
+                policy_fingerprint,
+            )
 
             if not isinstance(selection, dict):
                 raise ValueError(
@@ -617,14 +629,15 @@ def column_defs_from_json(raw_schema, *, context: str = "Column") -> list[Column
                 action, policy_id=(str(policy_id).strip() if policy_id is not None else None)
             )
             if selected.action == "keep":
-                return None, None, False
+                return None, None, None, False
             if selected.action == "remove":
-                return None, None, True
+                return None, None, None, True
             policy = load_default_registry().resolve_selection(selected)
-            return policy.to_legacy_transform(), policy.policy_id, False
+            version = policy.policy_version if policy.kind in SEGMENT_ACTIONS else policy_fingerprint(policy)
+            return policy.to_legacy_transform(), policy.policy_id, version, False
         raw = c.get("transform")
         if not raw:
-            return None, None, False
+            return None, None, None, False
         if not isinstance(raw, dict):
             raise ValueError(
                 f"{context} {c.get('name')!r} transform must be an object"
@@ -634,11 +647,11 @@ def column_defs_from_json(raw_schema, *, context: str = "Column") -> list[Column
             key_ref=(str(raw["key_ref"]).strip() if raw.get("key_ref") else None),
             domain=(str(raw["domain"]) if raw.get("domain") is not None else None),
             normalization=str(raw.get("normalization", "none")).strip().lower(),
-        ), None, False
+        ), None, None, False
 
     columns = []
     for c in raw_schema:
-        transform, policy_id, removed = _transform(c)
+        transform, policy_id, policy_version, removed = _transform(c)
         if removed:
             continue
         columns.append(ColumnDef(
@@ -649,8 +662,22 @@ def column_defs_from_json(raw_schema, *, context: str = "Column") -> list[Column
             source=(str(c["source"]) if c.get("source") else None),
             transform=transform,
             policy_id=policy_id,
+            policy_version=policy_version,
         ))
+    validate_segment_projection(columns)
     return columns
+
+
+def validate_segment_projection(columns: list[ColumnDef]) -> None:
+    protected = {
+        col.source_name.casefold()
+        for col in columns
+        if col.transform and col.transform.segment_policy
+    }
+    if any(col.source_name.casefold() in protected and col.transform is None for col in columns):
+        raise ValueError("segment policy source columns cannot also be published as plaintext")
+    if protected and len({col.name.casefold() for col in columns}) != len(columns):
+        raise ValueError("segment policy projections require distinct output column names")
 
 
 def _tabledef_from_json(d: dict) -> "TableDef":
@@ -1072,12 +1099,14 @@ def validate_config(*, operator_bind_host: str | None = None) -> None:
                         f"Table {t.name!r}: split key {t.key_column!r} cannot have "
                         "a column transform."
                     )
-                if col.transform.kind == "deterministic_hash":
-                    if capabilities.tokenization_backend(
-                        "deterministic_hash", TOKENIZATION_FALLBACK
+                if col.transform.kind in SEGMENT_ACTIONS and TOKENIZATION_FALLBACK != "arrow":
+                    problems.append(f"Table {t.name!r}: {col.transform.kind} requires explicit Arrow fallback.")
+                if col.transform.kind in {"deterministic_hash", "partial_token"}:
+                    if col.transform.kind == "deterministic_hash" and capabilities.tokenization_backend(
+                        col.transform.kind, TOKENIZATION_FALLBACK
                     ) == "none":
                         problems.append(
-                            f"Table {t.name!r}: deterministic_hash is not supported "
+                            f"Table {t.name!r}: {col.transform.kind} is not supported "
                             f"for dialect {capabilities.flavor!r}."
                         )
                     try:
@@ -1149,6 +1178,15 @@ def validate_config(*, operator_bind_host: str | None = None) -> None:
                 for column in table.columns or ():
                     transform = column.transform
                     if transform is None:
+                        continue
+                    if transform.kind in SEGMENT_ACTIONS:
+                        if TOKENIZATION_FALLBACK != "arrow":
+                            problems.append(f"Open Mirror table {table.name!r}: {transform.kind} requires explicit Arrow fallback.")
+                        if transform.key_ref:
+                            try:
+                                resolve_tokenization_key(transform.key_ref)
+                            except ValueError as exc:
+                                problems.append(f"Open Mirror table {table.name!r}: {exc}")
                         continue
                     if transform.kind == "deterministic_hash":
                         if capabilities.tokenization_backend(
@@ -2047,6 +2085,12 @@ def validate_setting_updates(updates: dict) -> tuple[dict, list[str]]:
                                     for column in parsed_table.columns or ():
                                         transform = column.transform
                                         if transform is None:
+                                            continue
+                                        if transform.kind in SEGMENT_ACTIONS:
+                                            if TOKENIZATION_FALLBACK != "arrow":
+                                                raise ValueError(f"{transform.kind} requires explicit Arrow fallback")
+                                            if transform.key_ref:
+                                                resolve_tokenization_key(transform.key_ref)
                                             continue
                                         if (
                                             transform.kind == "deterministic_hash"

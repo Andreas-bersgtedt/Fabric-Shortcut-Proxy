@@ -16,6 +16,8 @@ from dataclasses import replace
 from fastapi import Request
 from fastapi.responses import Response
 
+from fabric_shortcut_proxy.observability import governance
+from fabric_shortcut_proxy.runtime.artifact_store import LocalDirStore
 from fabric_shortcut_proxy.s3.xml_responses import error_response
 from fabric_shortcut_proxy.storage import passthrough, tokenizing_store
 from fabric_shortcut_proxy.storage.mounts import Mount
@@ -25,14 +27,14 @@ from fabric_shortcut_proxy.observability.logging import get_logger
 log = get_logger(__name__)
 
 
-def _serve_target(mount: Mount) -> tuple[Mount, object]:
-    """Materialize if needed and return a plain local serve-mount + its store."""
-    store = tokenizing_store.store_for(mount)
+def _serve_target(mount: Mount) -> tuple[Mount, LocalDirStore, str]:
+    """Materialize if needed and return the local mount, store, and generation."""
+    store, generation = tokenizing_store.store_and_generation_for(mount)
     serve_mount = replace(
         mount, backend="local", root=store.root, prefix="",
         format="", key_column="", columns=(),
     )
-    return serve_mount, store
+    return serve_mount, store, generation
 
 
 def _error_response(mount: Mount, key: str, exc: Exception) -> Response:
@@ -54,7 +56,7 @@ def head_bucket(mount: Mount) -> Response:
 
 def list_objects(mount: Mount, request: Request) -> Response:
     try:
-        serve_mount, store = _serve_target(mount)
+        serve_mount, store, _ = _serve_target(mount)
     except Exception as exc:  # noqa: BLE001 - surface a clean S3 error, never a trace
         return _error_response(mount, "", exc)
     return passthrough.list_objects(serve_mount, request, store=store)
@@ -62,15 +64,21 @@ def list_objects(mount: Mount, request: Request) -> Response:
 
 def head_object(mount: Mount, key: str, request: Request) -> Response:
     try:
-        serve_mount, store = _serve_target(mount)
+        serve_mount, store, _ = _serve_target(mount)
     except Exception as exc:  # noqa: BLE001
         return _error_response(mount, key, exc)
     return passthrough.head_object(serve_mount, key, request, store=store)
 
 
 def get_object(mount: Mount, key: str, request: Request) -> Response:
+    lineage = governance.mount_assignments(mount) if key.lower().endswith(".parquet") else ()
     try:
-        serve_mount, store = _serve_target(mount)
+        serve_mount, store, generation = _serve_target(mount)
     except Exception as exc:  # noqa: BLE001
+        if lineage:
+            governance.observe_delivery(
+                request, lineage, governance.opaque_id(mount.bucket, "unpublished"),
+            )
         return _error_response(mount, key, exc)
+    governance.observe_delivery(request, lineage, generation)
     return passthrough.get_object(serve_mount, key, request, store=store)

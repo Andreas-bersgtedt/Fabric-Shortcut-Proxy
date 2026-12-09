@@ -6,7 +6,7 @@ key value, domain, or normalization rule.
 
 ## 14.1 Policy types
 
-A selection is one of four actions:
+A selection is one of these actions:
 
 | Action | Result |
 | --- | --- |
@@ -14,6 +14,8 @@ A selection is one of four actions:
 | Remove | Omit the source column from output |
 | Durable token | Replace non-null values with a stable token from a durable policy |
 | Random token | Replace each non-null value with a fresh token from a random policy |
+| Static mask | Replace the hidden characters with a configured mask and retain only the approved prefix and suffix |
+| Partial token | Replace a selected segment with a stable HMAC-SHA-256 token |
 
 Durable policies use a key reference. Their tokens preserve equality within the
 same key, domain, and normalization policy. Random policies preserve no equality
@@ -118,7 +120,49 @@ or logs. Run [TOKENIZATION_UAT.md](../TOKENIZATION_UAT.md) for SQL Server and
 [TOKENIZATION_MULTI_DIALECT_UAT.md](../TOKENIZATION_MULTI_DIALECT_UAT.md) for
 PostgreSQL, Oracle, and Databricks.
 
-## 14.7 Next
+## 14.7 Masked display and matching
+
+In **Security**, create a **Static mask** policy with `visible_prefix: 0`,
+`visible_suffix: 4`, and `mask_character: "*"`. Create a **Partial token** policy
+with `segment_start: 0`, `segment_drop_suffix: 4`, a key reference, and a domain.
+In the column policy editor, assign the mask to the display output. Use **Add
+derived output** to assign the token policy to a separate output from the same
+source. Do not keep a plaintext alias. Give the outputs distinct names.
+
+For the synthetic input `1234567890123456`, the display is `************3456`.
+The prefix token represents the first twelve digits. `1234567890126789` shares
+that prefix token but not the display or whole-number token. For whole-number
+matching, use a separate partial-token policy with both segment offsets set to
+zero. Tokens are stable for the same selected text, key, domain, policy ID,
+version, and settings. They are not a guarantee of uniqueness.
+
+Offsets count characters after normalization. `none` keeps the input as-is;
+`trim` removes surrounding whitespace; `trim_lower` also lowercases. For cards
+or phone numbers, `formatted_digits` removes a leading `+`, spaces, periods,
+hyphens, and parentheses. It preserves country-code digits and leading zeros.
+It does not convert national numbers to international form or parse extensions;
+inputs such as `+46 12 3456 ext. 7` fail. It is not a phone-number validator.
+Use string source columns. Nulls remain null. Non-string inputs, empty normalized
+inputs, and inputs too short to hide or tokenize a character fail publication.
+
+SQL shortcut snapshots and Open Mirror require `TOKENIZATION_FALLBACK=arrow`
+for these policies; no native SQL implementation is available. Tokenizing
+object-store mounts already project through Arrow. Only transformed values are
+written to published Parquet; the source is unchanged.
+
+Create a new versioned key reference for rotation. Change the policy using a
+higher `policy_version` or a new policy ID, then republish. Changing a partial
+token's version or key changes its token output. Plan a migration with separate
+old and new token columns if readers need both. Republishing does not rewrite
+previously downloaded data or old generations still under retention.
+Open Mirror rejects a changed projection against existing state; use a new
+target or explicitly reset state and perform a full initial load.
+
+A mask can reveal length and visible characters. Tokens reveal equality within
+their matching scope. Neither output establishes anonymity or PCI DSS compliance.
+
+## 14.8 Next
 
 Return to [Chapter 8: Operations](08-operations.md) to monitor publication and
-configure retention, or to the [manual index](README.md) for the full workflow.
+configure retention. See [Tokenization governance](16-tokenization-governance.md)
+for policy lineage, observed deliveries, and report export.

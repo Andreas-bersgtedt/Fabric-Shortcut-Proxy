@@ -667,7 +667,7 @@
           </section>
           <section>
             <label for="policyKind">Token type</label>
-            <select id="policyKind"><option value="durable_token">Durable token</option><option value="random_token">Random token</option></select>
+            <select id="policyKind"><option value="durable_token">Durable token</option><option value="random_token">Random token</option><option value="static_mask">Static mask</option><option value="partial_token">Partial token (HMAC-SHA-256)</option></select>
           </section>
         </div>
         <div class="row">
@@ -678,7 +678,20 @@
         <select id="policyKeyRef"><option value="" disabled selected>No configured key references</option></select>
         <div class="row">
           <section><label for="policyDomain">Domain</label><input id="policyDomain" placeholder="customer-email" /></section>
-          <section><label for="policyNormalization">Normalization</label><select id="policyNormalization"><option value="none">none</option><option value="trim">trim</option><option value="trim_lower">trim_lower</option></select></section>
+          <section><label for="policyNormalization">Normalization</label><select id="policyNormalization"><option value="none">none</option><option value="trim">trim</option><option value="trim_lower">trim_lower</option><option value="formatted_digits">formatted_digits (segment policies)</option></select></section>
+        </div>
+        <div id="segmentPolicySettings" hidden>
+          <label for="segmentVersion">Policy version</label><input id="segmentVersion" type="number" min="1" value="1" />
+          <div id="staticMaskSettings">
+            <label for="visiblePrefix">Visible prefix length</label><input id="visiblePrefix" type="number" min="0" value="0" />
+            <label for="visibleSuffix">Visible suffix length</label><input id="visibleSuffix" type="number" min="0" value="0" />
+            <label for="maskCharacter">Mask character</label><select id="maskCharacter"><option>*</option><option>#</option><option>X</option></select>
+          </div>
+          <div id="partialTokenSettings">
+            <label for="segmentStart">Characters skipped from the start</label><input id="segmentStart" type="number" min="0" value="0" />
+            <label for="segmentDropSuffix">Characters excluded from the end</label><input id="segmentDropSuffix" type="number" min="0" value="0" />
+          </div>
+          <p class="hint">Segment policies require string source values and explicit Arrow fallback for SQL sources.</p>
         </div>
         <div class="actions"><button class="btn primary" id="btnSavePolicy">Save policy</button></div>
       </details>
@@ -1635,7 +1648,15 @@ function renderPolicyKeyReferences(){
   if(!select) return;
   const currentReference=select.value;
   select.innerHTML=tokenizationKeyOptionHtml(currentReference);
-  select.disabled=$("policyKind").value!=="durable_token" || (!state.tokenizationKeyRefs.length&&!currentReference);
+  const kind=$("policyKind").value;
+  select.disabled=!["durable_token","partial_token"].includes(kind) || (!state.tokenizationKeyRefs.length&&!currentReference);
+  $("segmentPolicySettings").hidden=!isSegmentPolicy(kind);
+  $("staticMaskSettings").hidden=kind!=="static_mask";
+  $("partialTokenSettings").hidden=kind!=="partial_token";
+  $("policyAlgorithm").disabled=isSegmentPolicy(kind);
+  $("policyDigestSize").disabled=isSegmentPolicy(kind);
+  $("policyNormalization").querySelector('[value="formatted_digits"]').disabled=!isSegmentPolicy(kind);
+  if(!isSegmentPolicy(kind) && $("policyNormalization").value==="formatted_digits") $("policyNormalization").value="none";
 }
 
 async function loadTokenizationKeys(){
@@ -1778,9 +1799,17 @@ async function saveTokenizationPolicy(){
   const status=$("tokenizationPoliciesStatus");
   const kind=$("policyKind").value; const policyId=$("policyId").value.trim();
   if(!policyId){ status.textContent="Policy ID is required."; status.className="status err"; return; }
-  if(kind==="durable_token"&&!$("policyKeyRef").value){ status.textContent="Select a key reference for the durable policy."; status.className="status err"; return; }
+  const keyed=["durable_token","partial_token"].includes(kind);
+  if(keyed&&!$("policyKeyRef").value){ status.textContent="Select a key reference for the keyed policy."; status.className="status err"; return; }
   const payload={policy_id:policyId,kind,algorithm:$("policyAlgorithm").value,digest_size:parseInt($("policyDigestSize").value||"32",10),normalization:$("policyNormalization").value,domain:$("policyDomain").value.trim()||null,enabled:true};
-  if(kind==="durable_token") payload.key_ref=$("policyKeyRef").value.trim();
+  if(keyed) payload.key_ref=$("policyKeyRef").value.trim();
+  if(isSegmentPolicy(kind)){
+    delete payload.algorithm;
+    delete payload.digest_size;
+    payload.policy_version=$("segmentVersion").valueAsNumber;
+    if(kind==="static_mask") Object.assign(payload,{visible_prefix:$("visiblePrefix").valueAsNumber,visible_suffix:$("visibleSuffix").valueAsNumber,mask_character:$("maskCharacter").value});
+    else Object.assign(payload,{segment_start:$("segmentStart").valueAsNumber,segment_drop_suffix:$("segmentDropSuffix").valueAsNumber});
+  }
   const response=await fetch("/_config/api/tokenization/policies", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
   const data=await response.json();
   status.textContent=data.ok?"Tokenization policy saved.":(data.error||"Unable to save tokenization policy."); status.className="status "+(data.ok?"ok":"err");
@@ -2354,11 +2383,11 @@ function renderAddTableMetadata(){
 
 function storagePolicyColumns(draft){
   return draft.columns.filter(column=>column.policy!=="remove").map(column=>{
-    const transformed=column.policy==="deterministic_hash"||column.policy==="random_token";
+    const transformed=isColumnTransform(column.policy);
     const item={field_id:column.field_id,name:column.name.trim(),type:transformed?"string":column.type,nullable:column.nullable};
     if(column.name!==column.source||transformed) item.source=column.source;
-    if(column.policy_id && (column.policy==="deterministic_hash" || column.policy==="random_token")){
-      item.tokenization={action:column.policy==="deterministic_hash"?"durable_token":"random_token",policy_id:column.policy_id};
+    if((column.policy_id && transformed) || isSegmentPolicy(column.policy)){
+      item.tokenization={action:centralAction(column.policy),policy_id:column.policy_id};
     }else if(column.policy==="deterministic_hash") item.transform={kind:"deterministic_hash",key_ref:column.key_ref.trim(),domain:column.domain,normalization:column.normalization};
     else if(column.policy==="random_token") item.transform={kind:"random_token"};
     return item;
@@ -2407,7 +2436,7 @@ function policyColumn(column, index){
     name: String(column.name || column.source || ""),
     type: String(column.type || column.iceberg_type || "string"),
     nullable: column.nullable !== false,
-    policy,
+    policy:policy==="durable_token"?"deterministic_hash":policy,
     policy_id: tokenization && tokenization.policy_id ? String(tokenization.policy_id) : "",
     key_ref: transform && transform.key_ref ? String(transform.key_ref) : "",
     domain: transform && transform.domain != null ? String(transform.domain) : "",
@@ -2444,19 +2473,23 @@ function reflectedPolicyColumns(columns){
   return reflected;
 }
 function mergeReflectedColumns(entry, reflected){
-  const existing=new Map((entry.columns||[]).map(column=>[column.source,column]));
+  const existing=new Map();
+  for(const column of entry.columns||[]){
+    if(!existing.has(column.source)) existing.set(column.source,[]);
+    existing.get(column.source).push(column);
+  }
   let nextFieldId=Math.max(0,...(entry.columns||[]).map(column=>Number(column.field_id)||0))+1;
   const merged=[];
   for(const column of (reflected||[])){
     const prior=existing.get(column.name);
     if(prior){
-      merged.push({...prior,type:String(column.type||prior.type),nullable:column.nullable!==false,missing:false});
+      for(const output of prior) merged.push({...output,type:String(column.type||output.type),nullable:column.nullable!==false,missing:false});
       existing.delete(column.name);
     }else{
       merged.push(policyColumn({...column,field_id:nextFieldId++},nextFieldId-2));
     }
   }
-  for(const prior of existing.values()) merged.push({...prior,missing:true});
+  for(const priors of existing.values()) for(const prior of priors) merged.push({...prior,missing:true});
   return {columns:merged,renamed:normalizeOutputNames(merged)};
 }
 async function validateConfiguredTable(entry, openEditor=false){
@@ -2549,7 +2582,7 @@ function connectionSupportsTokens(entry){
 }
 
 function policyLabel(kind){
-  return ({keep:"Keep", deterministic_hash:"Deterministic token", random_token:"Random token", remove:"Remove"})[kind] || kind;
+  return ({keep:"Keep", deterministic_hash:"Deterministic token", random_token:"Random token", static_mask:"Static mask", partial_token:"Partial token", remove:"Remove"})[kind] || kind;
 }
 
 function materializeModeIsVirtual(){
@@ -2571,9 +2604,16 @@ function policyErrors(entry){
   if(splitKey && splitKey.policy!=="keep") errors.push("The split key must be kept.");
   if(names.some(name=>!name)) errors.push("Every kept column needs an output name.");
   if(new Set(names).size!==names.length) errors.push("Output names must be unique.");
+  const protectedSources=new Set(kept.filter(column=>isSegmentPolicy(column.policy)).map(column=>column.source.toLowerCase()));
   for(const column of kept){
     if(column.policy==="deterministic_hash" && !column.policy_id && !column.key_ref.trim()){
       errors.push(`${column.source}: deterministic tokens require a central policy or key reference.`);
+    }
+    if(isSegmentPolicy(column.policy) && !centralPoliciesFor(column.policy).some(policy=>policy.policy_id===column.policy_id)){
+      errors.push(`${column.name}: select an enabled central policy.`);
+    }
+    if(column.policy==="keep" && protectedSources.has(column.source.toLowerCase())){
+      errors.push(`${column.source}: cannot also publish a plaintext output.`);
     }
   }
   const random = kept.some(column=>column.policy==="random_token");
@@ -2620,8 +2660,12 @@ function tokenizationKeyOptionHtml(currentReference){
   return options.join("");
 }
 
+function isSegmentPolicy(kind){ return kind==="static_mask" || kind==="partial_token"; }
+function isColumnTransform(kind){ return kind==="deterministic_hash" || kind==="random_token" || isSegmentPolicy(kind); }
+function centralAction(kind){ return kind==="deterministic_hash" ? "durable_token" : kind; }
+
 function centralPoliciesFor(kind){
-  const wanted = kind === "deterministic_hash" ? "durable_token" : "random_token";
+  const wanted = centralAction(kind);
   return state.tokenizationPolicies.filter(policy=>policy.kind===wanted && policy.enabled!==false);
 }
 
@@ -2643,7 +2687,7 @@ function renderPolicyEditor(entry, opts){
     output.oninput=()=>{ column.name=output.value; onEdit(); };
     output.onblur=()=>{ normalizeOutputNames(entry.columns); onEdit(); rerender(); };
     const policy = document.createElement("select");
-    for(const kind of ["keep","deterministic_hash","random_token","remove"]){
+    for(const kind of ["keep","deterministic_hash","random_token","static_mask","partial_token","remove"]){
       // Random token is removed from the selection entirely under
       // materialize_mode=virtual (splits must regenerate byte-identically,
       // which a random token can never do). Still shown, disabled, if a
@@ -2655,6 +2699,7 @@ function renderPolicyEditor(entry, opts){
       option.selected=column.policy===kind;
       option.disabled=(kind!=="keep" && column.source===entry.key_column)
         || ((kind==="deterministic_hash" || kind==="random_token") && !tokenCapable)
+        || (isSegmentPolicy(kind) && !centralPoliciesFor(kind).length)
         || (kind==="random_token" && virtualMode);
       policy.appendChild(option);
     }
@@ -2662,7 +2707,7 @@ function renderPolicyEditor(entry, opts){
     policy.onchange=()=>{
       column.policy=policy.value;
       if(column.policy==="keep" || column.policy==="remove") column.policy_id="";
-      if(column.policy_id && column.policy!=="deterministic_hash" && column.policy!=="random_token") column.policy_id="";
+      if(column.policy_id && !isColumnTransform(column.policy)) column.policy_id="";
       const available=centralPoliciesFor(column.policy);
       if(available.length && !available.some(item=>item.policy_id===column.policy_id)) column.policy_id=available[0].policy_id;
       if(column.policy!=="keep" && column.policy!=="remove" && column.name===column.source) column.name=parquetSafeName(column.source)+"_token";
@@ -2670,9 +2715,19 @@ function renderPolicyEditor(entry, opts){
       rerender();
     };
     const type = document.createElement("span"); type.className="rows";
-    type.textContent=(column.policy==="deterministic_hash" || column.policy==="random_token") ? "string" : column.type;
+    type.textContent=isColumnTransform(column.policy) ? "string" : column.type;
     row.append(source, output, policy, type);
-    if(column.policy==="deterministic_hash" || column.policy==="random_token"){
+    if(isSegmentPolicy(column.policy)){
+      const duplicate=document.createElement("button");
+      duplicate.type="button"; duplicate.className="btn ghost"; duplicate.textContent="Add derived output";
+      duplicate.onclick=()=>{
+        const fieldId=Math.max(0,...entry.columns.map(item=>Number(item.field_id)||0))+1;
+        entry.columns.push({...column,field_id:fieldId,name:`${column.name}_${fieldId}`});
+        onEdit(); rerender();
+      };
+      row.appendChild(duplicate);
+    }
+    if(isColumnTransform(column.policy)){
       const detail=document.createElement("div"); detail.className="policy-detail";
       const central=centralPoliciesFor(column.policy);
       if(central.length){
@@ -2689,9 +2744,9 @@ function renderPolicyEditor(entry, opts){
         policyNote.textContent="Central policy controls algorithm, key reference, domain, and normalization.";
         detail.appendChild(policyNote); row.appendChild(detail); editor.appendChild(row); continue;
       }
-      if(column.policy==="random_token"){
+      if(column.policy==="random_token" || isSegmentPolicy(column.policy)){
         const note=document.createElement("div"); note.className="policy-note";
-        note.textContent="No approved random-token policies are configured.";
+        note.textContent="No approved policies of this type are configured.";
         detail.appendChild(note); row.appendChild(detail); editor.appendChild(row); continue;
       }
       const keyRef=tokenizationKeySelect(column.key_ref, value=>{
@@ -2924,12 +2979,12 @@ function tableConfig(entry){
   const policyChanged = entry.columns.some(column=>column.policy!=="keep" || column.name!==column.source);
   if(entry.columns.length && (entry.schema_explicit || policyChanged)){
     table.schema=entry.columns.filter(column=>column.policy!=="remove").map(column=>{
-      const transformed=column.policy==="deterministic_hash" || column.policy==="random_token";
+      const transformed=isColumnTransform(column.policy);
       const item={field_id:column.field_id, name:column.name.trim(),
         type:transformed ? "string" : column.type, nullable:column.nullable};
       if(column.name!==column.source || transformed) item.source=column.source;
-      if(column.policy_id && (column.policy==="deterministic_hash" || column.policy==="random_token")){
-        item.tokenization={action:column.policy==="deterministic_hash"?"durable_token":"random_token",policy_id:column.policy_id};
+      if((column.policy_id && transformed) || isSegmentPolicy(column.policy)){
+        item.tokenization={action:centralAction(column.policy),policy_id:column.policy_id};
       }else if(column.policy==="deterministic_hash"){
         item.transform={kind:"deterministic_hash", key_ref:column.key_ref.trim(),
           domain:column.domain, normalization:column.normalization};
@@ -3565,17 +3620,18 @@ function renderTokPolicy(){
 
 function populateTokKey(){
   const sel = $("mountTokKey"); sel.innerHTML = "";
-  const names = tokState.columns.map(c=>c.source);
+  const names = new Set(tokState.columns.map(c=>c.source));
   for(const name of names){ const o=document.createElement("option"); o.value=name; o.textContent=name; sel.appendChild(o); }
-  $("tokKeyBox").style.display = names.length ? "" : "none";
+  $("tokKeyBox").style.display = names.size ? "" : "none";
 }
 
 function mountColumnsFromPolicy(columns){
   return (columns||[]).filter(c=>c.policy!=="remove").map(c=>{
-    const transformed = c.policy==="deterministic_hash" || c.policy==="random_token";
+    const transformed = isColumnTransform(c.policy);
     const item = { field_id:c.field_id, name:(c.name||"").trim(), type: transformed?"string":c.type, nullable:c.nullable!==false };
     if(c.name!==c.source || transformed) item.source = c.source;
-    if(c.policy==="deterministic_hash") item.transform = {kind:"deterministic_hash", key_ref:(c.key_ref||"").trim(), domain:c.domain, normalization:c.normalization};
+    if(isSegmentPolicy(c.policy)) item.tokenization={action:c.policy,policy_id:c.policy_id};
+    else if(c.policy==="deterministic_hash") item.transform = {kind:"deterministic_hash", key_ref:(c.key_ref||"").trim(), domain:c.domain, normalization:c.normalization};
     else if(c.policy==="random_token") item.transform = {kind:"random_token"};
     return item;
   });
@@ -3585,7 +3641,9 @@ $("mountTokOn").onchange = ()=>{ $("tokBody").style.display = $("mountTokOn").ch
 $("mountTokFormat").onchange = updateTokFormatHint;
 $("mountTokKey").onchange = ()=>{
   const k = $("mountTokKey").value;
-  for(const c of tokState.columns){ if(c.source===k){ c.policy="keep"; c.name=c.source; } }
+  for(const c of tokState.columns){
+    if(c.source===k && !isSegmentPolicy(c.policy)){ c.policy="keep"; c.name=c.source; }
+  }
   renderTokPolicy();
 };
 
@@ -3961,14 +4019,14 @@ function omRenderTableRows(){
     };
   });
   box.querySelectorAll("select.om-policy-kind").forEach(sel=>{
-    sel.onchange = ()=>omUpdatePolicy(parseInt(sel.dataset.i), sel.dataset.source, sel.value);
+    sel.onchange = ()=>omUpdatePolicy(parseInt(sel.dataset.i), parseInt(sel.dataset.column), sel.value);
   });
   box.querySelectorAll(".om-policy-name").forEach(inp=>{
-    inp.oninput = ()=>omUpdatePolicyField(parseInt(inp.dataset.i), inp.dataset.source, "name", inp.value);
+    inp.oninput = ()=>omUpdatePolicyField(parseInt(inp.dataset.i), parseInt(inp.dataset.column), "name", inp.value);
   });
   box.querySelectorAll(".om-policy-central").forEach(select=>{
     select.onchange = ()=>{
-      omUpdatePolicyField(parseInt(select.dataset.i), select.dataset.source, "policy_id", select.value);
+      omUpdatePolicyField(parseInt(select.dataset.i), parseInt(select.dataset.column), "policy_id", select.value);
       omRenderTableRows();
     };
   });
@@ -3984,6 +4042,19 @@ function omRenderTableRows(){
       state.om.editing.tables.splice(i,1); state.om.selectedTable=state.om.editing.tables.length?Math.min(i,state.om.editing.tables.length-1):null;
       state.om.dirty=true; omRenderTableRows(); };
   });
+  box.querySelectorAll(".om-policy-add").forEach(b=>{
+    b.onclick=()=>{
+      const tb=state.om.editing.tables[Number(b.dataset.i)];
+      const columns=omPolicyColumns(tb), col=columns[Number(b.dataset.column)];
+      const source=col.source||col.name;
+      const id=columns.reduce((max,c)=>Math.max(max,Number(c.field_id)||0),0)+1;
+      const next={...col,field_id:id,source,name:`${source}_token_${id}`,tokenization:{action:"partial_token",policy_id:""}};
+      delete next.transform;
+      tb.columns=[...columns,next];
+      state.om.dirty=true;
+      omRenderTableRows();
+    };
+  });
   box.querySelectorAll("[data-reset]").forEach(b=>{
     b.onclick = ()=>omResetTable(parseInt(b.dataset.reset));
   });
@@ -3992,23 +4063,22 @@ function omRenderTableRows(){
 function omPolicyColumns(tb){
   const source = Array.isArray(tb._sourceColumns) ? tb._sourceColumns : [];
   const configured = Array.isArray(tb.columns) ? tb.columns : [];
-  const names = new Set(source.map(c=>String(c.name||"")));
-  const out = source.map((c,index)=>({
-    field_id:c.field_id||index+1, name:c.name, type:c.type||c.iceberg_type||"string",
+  const names = new Set(configured.map(c=>String(c.source||c.name||"")));
+  let nextId=configured.reduce((max,c)=>Math.max(max,Number(c.field_id)||0),0)+1;
+  const out = source.filter(c=>!names.has(String(c.name||""))).map(c=>({
+    field_id:nextId++, name:c.name, type:c.type||c.iceberg_type||"string",
     nullable:c.nullable!==false,
+    ...(Array.isArray(tb.columns) ? {tokenization:{action:"remove"}} : {}),
   }));
-  configured.forEach(c=>{
-    const src=String(c.source||c.name||"");
-    if(!names.has(src)) out.push({field_id:c.field_id||out.length+1,name:c.name,source:src,type:c.type||c.iceberg_type||"string",nullable:c.nullable!==false,transform:c.transform,tokenization:c.tokenization});
-    else Object.assign(out.find(x=>String(x.name)===src), c);
-  });
-  return out;
+  return [...configured,...out];
 }
 
 function omPolicyKind(column){
   if(!column) return "remove";
+  if(column.tokenization?.action==="remove") return "remove";
   if(column.tokenization&&column.tokenization.action==="durable_token") return "deterministic_hash";
   if(column.tokenization&&column.tokenization.action==="random_token") return "random_token";
+  if(column.tokenization&&isSegmentPolicy(column.tokenization.action)) return column.tokenization.action;
   return column.transform ? String(column.transform.kind||"keep") : "keep";
 }
 
@@ -4037,51 +4107,57 @@ function omPolicyEditor(tb,index){
     const policyId=String((c.tokenization&&c.tokenization.policy_id)||"");
     const availablePolicies=centralPoliciesFor(kind);
     const options=[
-      ["keep","Keep"],["remove","Remove"],["deterministic_hash","Deterministic hash"],["random_token","Random token"]
-    ].map(([value,label])=>`<option value="${value}"${kind===value?" selected":""}${(control&&value!=="keep")||((value==="deterministic_hash"||value==="random_token")&&!centralPoliciesFor(value).length&&kind!==value)?" disabled":""}>${label}</option>`).join("");
+      ["keep","Keep"],["remove","Remove"],["deterministic_hash","Deterministic hash"],["random_token","Random token"],["static_mask","Static mask"],["partial_token","Partial token"]
+    ].map(([value,label])=>`<option value="${value}"${kind===value?" selected":""}${(control&&value!=="keep")||(isColumnTransform(value)&&!centralPoliciesFor(value).length&&kind!==value)?" disabled":""}>${label}</option>`).join("");
     const alias=kind==="keep"?String(c.name||source):String(c.name||source+"_token");
-    const tokenized=kind==="deterministic_hash"||kind==="random_token";
+    const tokenized=isColumnTransform(kind);
     const details=tokenized
-      ? `<select class="om-policy-central" data-i="${index}" data-source="${omEsc(source)}" title="Select an approved central tokenization policy"${!availablePolicies.length&&!policyId?" disabled":""}>${omCentralPolicyOptions(kind,policyId)}</select>`
+      ? `<select class="om-policy-central" data-i="${index}" data-column="${j}" title="Select an approved central tokenization policy"${!availablePolicies.length&&!policyId?" disabled":""}>${omCentralPolicyOptions(kind,policyId)}</select>`
         + `<div class="hint">Central policy controls algorithm, key reference, domain, and normalization.</div>`
         + (!policyId ? `<div class="invalid om-policy-error" role="alert">${availablePolicies.length
           ? "Choose a central tokenization policy."
           : "No approved central policies are configured for this token type."}</div>` : "")
       : "";
-    return `<div class="row om-policy-row" data-table-index="${index}" data-policy-source="${omEsc(source)}"><div><label>${omEsc(source)}${control?" <span class=\"hint\">(control)</span>":""}</label><select class="om-policy-kind" data-i="${index}" data-source="${omEsc(source)}"${control?" disabled":""}>${options}</select></div>`
-      + `<div><label>Output name</label><input class="om-policy-name" data-i="${index}" data-source="${omEsc(source)}" value="${omEsc(alias)}"${kind==="remove"||control?" disabled":""} /></div>`
-      + `<div class="om-policy-details">${details}</div></div>`;
+    const add=!control&&isSegmentPolicy(kind)&&centralPoliciesFor("partial_token").length
+      ? `<button type="button" class="om-policy-add" data-i="${index}" data-column="${j}">Add derived output</button>`:"";
+    return `<div class="row om-policy-row" data-table-index="${index}" data-policy-field="${omEsc(c.field_id)}"><div><label>${omEsc(source)}${control?" <span class=\"hint\">(control)</span>":""}</label><select class="om-policy-kind" data-i="${index}" data-column="${j}"${control?" disabled":""}>${options}</select></div>`
+      + `<div><label>Output name</label><input class="om-policy-name" data-i="${index}" data-column="${j}" value="${omEsc(alias)}"${kind==="remove"||control?" disabled":""} /></div>`
+      + `<div class="om-policy-details">${details}${add}</div></div>`;
   }).join("");
   return `<details class="panel om-policy-panel" data-i="${index}" style="margin-top:10px;padding:8px;"${tb._policiesOpen?" open":""}><summary><b>Column policies</b> <span class="badge">${columns.length}</span></summary><div class="hint">Control columns stay pass-through. Removed columns are omitted from the landing-zone schema.</div>${rows}</details>`;
 }
 
-function omUpdatePolicy(i,source,kind){
+function omUpdatePolicy(i,j,kind){
   const tb=state.om.editing.tables[i]; if(!tb) return;
-  const sourceCol=omPolicyColumns(tb).find(c=>String(c.source||c.name||"")===source)||{field_id:1,name:source,type:"string",nullable:true};
+  const columns=omPolicyColumns(tb), sourceCol=columns[j]; if(!sourceCol) return;
+  const source=String(sourceCol.source||sourceCol.name||"");
   if(kind==="remove"){
-    tb.columns=omPolicyColumns(tb).filter(c=>String(c.source||c.name||"")!==source).map(c=>{ const x={...c}; delete x._sourceColumns; return x; });
+    tb.columns=columns.filter((_,index)=>index!==j);
   }else{
-    const next={...sourceCol,source:kind==="keep"?undefined:source,name:kind==="keep"?source:(sourceCol.name&&sourceCol.name!==source?sourceCol.name:source+"_token")};
+    const next={...sourceCol,source,name:kind==="keep"?source:(sourceCol.name&&sourceCol.name!==source?sourceCol.name:source+"_token")};
     delete next.transform;
     if(kind==="keep") delete next.tokenization;
-    else next.tokenization={action:kind==="deterministic_hash"?"durable_token":"random_token",policy_id:""};
-    const existing=omPolicyColumns(tb).filter(c=>String(c.source||c.name||"")!==source);
-    tb.columns=[...existing,next];
+    else next.tokenization={action:centralAction(kind),policy_id:""};
+    columns[j]=next;
+    tb.columns=columns;
   }
+  state.om.dirty=true;
   omRenderTableRows();
 }
 
-function omUpdatePolicyField(i,source,field,value){
+function omUpdatePolicyField(i,j,field,value){
   const tb=state.om.editing.tables[i]; if(!tb) return;
-  const col=omPolicyColumns(tb).find(c=>String(c.source||c.name||"")===source); if(!col) return;
+  const columns=omPolicyColumns(tb), col=columns[j]; if(!col) return;
   const next={...col};
   if(field==="name") next.name=value;
   else if(field==="policy_id"){
     const kind=omPolicyKind(next);
     delete next.transform;
-    next.tokenization={action:kind==="deterministic_hash"?"durable_token":"random_token",policy_id:value};
+    next.tokenization={action:centralAction(kind),policy_id:value};
   }
-  tb.columns=omPolicyColumns(tb).map(c=>String(c.source||c.name||"")===source?next:c);
+  columns[j]=next;
+  tb.columns=columns;
+  state.om.dirty=true;
 }
 
 async function omResetTable(i){
@@ -4371,8 +4447,8 @@ function omTokenizationProblems(targets){
     const transform=column&&column.transform;
     const selection=column&&column.tokenization;
     if((transform&&(transform.kind==="deterministic_hash"||transform.kind==="random_token"))
-      || (selection&&(selection.action==="durable_token"||selection.action==="random_token")&&!String(selection.policy_id||"").trim())){
-      problems.push({targetIndex,tableIndex,source:String(column.source||column.name||"column"),
+      || (selection&&(selection.action==="durable_token"||isColumnTransform(selection.action))&&!String(selection.policy_id||"").trim())){
+      problems.push({targetIndex,tableIndex,field:String(column.field_id),source:String(column.name||column.source||"column"),
         target:String(target.id||"target"),table:String(table.name||table.target_table||table.source_table||`table ${tableIndex+1}`)});
     }
   })));
@@ -4390,7 +4466,7 @@ function omShowTokenizationProblem(problem){
     : `Table "${problem.table}", column "${problem.source}": tokenization requires an approved central policy. Create one in Security, or choose another column policy.`;
   requestAnimationFrame(()=>{
     const row=[...document.querySelectorAll('.om-policy-row')].find(item=>
-      Number(item.dataset.tableIndex)===problem.tableIndex&&item.dataset.policySource===problem.source);
+      Number(item.dataset.tableIndex)===problem.tableIndex&&item.dataset.policyField===problem.field);
     if(row){
       const panel=row.closest("details"); if(panel) panel.open=true;
       row.scrollIntoView({behavior:"smooth",block:"center"});

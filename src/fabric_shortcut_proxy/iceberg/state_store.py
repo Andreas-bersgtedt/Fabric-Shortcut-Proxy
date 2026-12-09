@@ -21,6 +21,7 @@ from urllib.parse import unquote_plus
 from sqlalchemy.engine import make_url
 
 from fabric_shortcut_proxy import config
+from fabric_shortcut_proxy.observability import governance
 
 
 @dataclass
@@ -58,6 +59,8 @@ class SplitDescriptor:
     # Stable virtual split key retained after federated publication replaces
     # object_key with a generation-scoped staged object.
     canonical_object_key: str | None = None
+    governance_snapshot_id: int | None = None
+    governance_lineage: tuple[governance.Assignment, ...] | None = None
 
 
 @dataclass
@@ -189,6 +192,16 @@ def active_to_legacy_key(snap: "SnapshotState", key: str) -> str:
     return key
 
 
+def _policy_cache_revision(table: "config.TableDef") -> str:
+    """Keep old split bytes addressable across policy version and key-reference changes."""
+    lineage = governance.sql_assignments(table)
+    if not lineage:
+        return ""
+    return governance.opaque_id(repr(lineage), *(
+        repr(column.transform) for column in table.schema if column.transform is not None
+    ))
+
+
 def build_table_snapshot(table: "config.TableDef", bucket: str, warehouse_prefix: str) -> SnapshotState:
     """Build and register a deterministic snapshot for a single table.
 
@@ -206,6 +219,9 @@ def build_table_snapshot(table: "config.TableDef", bucket: str, warehouse_prefix
         f"|strategy={table.effective_split_strategy}"
         f"|target={table.effective_split_target_rows}"
     )
+    lineage = governance.sql_assignments(table)
+    if lineage:
+        seed += _policy_cache_revision(table)
     digest = hashlib.sha256(seed.encode()).hexdigest()
     snap_id = int(digest[:15], 16)                 # stable positive long (< 2**60)
     snap_uuid = digest[:32]
@@ -231,6 +247,8 @@ def build_table_snapshot(table: "config.TableDef", bucket: str, warehouse_prefix
             object_key=f"{table_path}/data/split-{i}-{snap_id}.parquet",
             watermark_ms=now_ms,
             table=table,
+            governance_snapshot_id=snap_id,
+            governance_lineage=lineage,
         )
         for i in range(table.num_splits)
     ]

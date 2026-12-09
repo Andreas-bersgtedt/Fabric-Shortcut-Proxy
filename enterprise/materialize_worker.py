@@ -12,6 +12,7 @@ from fabric_shortcut_proxy.db.executor import SourceUnavailable
 from enterprise.control.contract import MaterializeTask, TaskResult
 from fabric_shortcut_proxy.iceberg.state_store import SplitDescriptor
 from fabric_shortcut_proxy.runtime.artifact_store import get_default_store
+from fabric_shortcut_proxy.tokenization.policy import TokenizationPolicy
 from fabric_shortcut_proxy.runtime.materializer import materialize_queued_split
 from fabric_shortcut_proxy.runtime.generation import GenerationError
 
@@ -20,7 +21,10 @@ def _columns(task: MaterializeTask) -> list[ColumnDef]:
     columns = []
     for column in task.schema:
         transform = None
+        segment_policy = None
         if column.transform:
+            segment = column.transform.get("segment_policy")
+            segment_policy = TokenizationPolicy.from_dict(segment) if segment is not None else None
             transform = ColumnTransform(
                 kind=str(column.transform.get("kind") or ""),
                 key_ref=(
@@ -36,6 +40,7 @@ def _columns(task: MaterializeTask) -> list[ColumnDef]:
                 normalization=str(
                     column.transform.get("normalization") or "none"
                 ),
+                segment_policy=segment_policy,
             )
         columns.append(
             ColumnDef(
@@ -46,8 +51,10 @@ def _columns(task: MaterializeTask) -> list[ColumnDef]:
                 source=column.source or None,
                 transform=transform,
                 policy_id=column.policy_id or None,
+                policy_version=segment_policy.policy_version if segment_policy else column.policy_version,
             )
         )
+    config.validate_segment_projection(columns)
     return columns
 
 

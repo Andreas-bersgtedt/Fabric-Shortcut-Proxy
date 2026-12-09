@@ -979,6 +979,9 @@ def create_manager_app() -> FastAPI:
         )
         app.include_router(config_builder_router)
 
+    from fabric_shortcut_proxy.observability.governance_routes import router as governance_router
+    app.include_router(governance_router)
+
     # The re-identification endpoint is intentionally absent unless both its
     # module profile and restart-bound system setting are active.
     from fabric_shortcut_proxy.reidentification.gate import enabled as reidentification_enabled
